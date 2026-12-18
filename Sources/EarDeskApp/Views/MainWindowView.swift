@@ -39,11 +39,9 @@ struct MainWindowView: View {
                         Text(message)
                             .font(.system(size: 12, weight: .medium))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(.ultraThickMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
-                    .shadow(color: Color.black.opacity(0.15), radius: 12, x: 0, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .liquidGlassPill(interactive: false)
                     .padding(.bottom, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -159,6 +157,6 @@ struct MainWindowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(LiquidAmbientBackdrop(listeningMode: .noiseCancellation, isConnected: true))
     }
 }

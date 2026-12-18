@@ -54,22 +54,22 @@ struct SidebarView: View {
 
             Divider().opacity(0.5)
 
-            // Bottom Apple-style utility action bar
+            // Bottom Liquid Glass utility action bar
             VStack(spacing: 6) {
                 Button(action: onOpenCatalog) {
                     HStack {
                         Image(systemName: "square.grid.2x2")
                             .font(.system(size: 12, weight: .medium))
-                        Text("Explore Supported Earphones")
+                        Text("Explore Earphones")
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
                         Text("\(EarphoneCatalog.builtInProfiles.count)+")
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .liquidGlassPill(interactive: true, clear: true)
                 }
                 .buttonStyle(.plain)
 
@@ -81,7 +81,7 @@ struct SidebarView: View {
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .foregroundStyle(.secondary)
                 }

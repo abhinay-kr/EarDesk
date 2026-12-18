@@ -1,22 +1,22 @@
 import SwiftUI
 import EarDeskCore
 
-/// Bespoke Apple-inspired vector artwork for different earphone form factors.
-/// Ambient rings remain mounted at all times and crossfade cleanly to prevent animation pops.
+/// Liquid Glass circular optical stage displaying vector earphone artwork with gentle acoustic ripples.
 struct EarphoneArtworkView: View {
     let formFactor: DeviceFormFactor
     let listeningMode: ListeningMode
     let isConnected: Bool
-    var size: CGFloat = 104
+    var size: CGFloat = 108
 
-    private var modeTint: Color {
-        guard isConnected else { return .secondary }
-        switch listeningMode {
-        case .noiseCancellation: return Color(red: 0.04, green: 0.52, blue: 1.0)
-        case .transparency: return Color(red: 0.13, green: 0.72, blue: 0.65)
-        case .adaptive: return Color(red: 0.45, green: 0.38, blue: 0.96)
-        case .off: return Color.secondary
-        }
+    @State private var isHovered = false
+    @State private var breathe = false
+
+    private var primaryTint: Color {
+        isConnected ? listeningMode.liquidPrimaryTint : .secondary
+    }
+
+    private var secondaryTint: Color {
+        isConnected ? listeningMode.liquidSecondaryTint : .secondary
     }
 
     private var showActiveAura: Bool {
@@ -25,50 +25,84 @@ struct EarphoneArtworkView: View {
 
     var body: some View {
         ZStack {
-            // Smooth ambient radial halo
+            // Soft luminous ambient halo behind glass orb
             Circle()
                 .fill(
                     RadialGradient(
                         colors: [
-                            modeTint.opacity(isConnected ? 0.22 : 0.07),
-                            modeTint.opacity(0.0)
+                            primaryTint.opacity(isConnected ? 0.30 : 0.08),
+                            secondaryTint.opacity(isConnected ? 0.10 : 0.0),
+                            .clear
                         ],
                         center: .center,
                         startRadius: size * 0.12,
-                        endRadius: size * 0.56
+                        endRadius: size * 0.60
                     )
                 )
-                .frame(width: size * 1.12, height: size * 1.12)
+                .frame(width: size * 1.18, height: size * 1.18)
 
-            // Permanent calm concentric acoustic rings (smooth opacity crossfade, zero snap/jitter)
+            // Permanent gentle concentric acoustic rings (smoothly crossfaded, zero insert/remove pop)
             Circle()
-                .strokeBorder(modeTint.opacity(0.24), lineWidth: 1.0)
-                .frame(width: size * 0.92, height: size * 0.92)
-                .opacity(showActiveAura ? 1.0 : 0.0)
-
-            Circle()
-                .strokeBorder(modeTint.opacity(0.12), lineWidth: 1.0)
-                .frame(width: size * 1.04, height: size * 1.04)
-                .opacity(showActiveAura ? 1.0 : 0.0)
-
-            // Frosted circular stage
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [primaryTint.opacity(0.32), secondaryTint.opacity(0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
                 )
-                .shadow(color: Color.black.opacity(0.07), radius: 8, x: 0, y: 3)
-                .frame(width: size * 0.80, height: size * 0.80)
+                .frame(width: size * 0.94, height: size * 0.94)
+                .scaleEffect(breathe ? 1.04 : 0.98)
+                .opacity(showActiveAura ? 0.85 : 0.0)
 
-            // Form-factor vector illustration
+            Circle()
+                .strokeBorder(primaryTint.opacity(0.16), lineWidth: 0.9)
+                .frame(width: size * 1.06, height: size * 1.06)
+                .scaleEffect(breathe ? 1.07 : 0.99)
+                .opacity(showActiveAura ? 0.65 : 0.0)
+
+            // Real macOS 26 Liquid Glass circular crystal stage
+            Circle()
+                .fill(Color.clear)
+                .frame(width: size * 0.82, height: size * 0.82)
+                .liquidGlassCircle(
+                    tint: isConnected ? primaryTint.opacity(0.14) : nil,
+                    interactive: true
+                )
+                .overlay(
+                    // Subtle optical curved-glass sheen
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.24), Color.clear, Color.clear],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: size * 0.82, height: size * 0.82)
+                        .allowsHitTesting(false)
+                )
+
+            // Vector earphone sculpture
             artworkLayer
-                .frame(width: size * 0.52, height: size * 0.52)
+                .frame(width: size * 0.50, height: size * 0.50)
                 .opacity(isConnected ? 1.0 : 0.65)
+                .scaleEffect(isHovered ? 1.05 : 1.0)
         }
         .frame(width: size, height: size)
-        .animation(.easeInOut(duration: 0.26), value: listeningMode)
-        .animation(.easeInOut(duration: 0.26), value: isConnected)
+        .scaleEffect(isHovered ? 1.025 : 1.0)
+        .onHover { hovering in
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                isHovered = hovering
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: listeningMode)
+        .animation(.easeInOut(duration: 0.35), value: isConnected)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
+                breathe = true
+            }
+        }
     }
 
     @ViewBuilder
@@ -86,20 +120,20 @@ struct EarphoneArtworkView: View {
             }
         case .overEar:
             Image(systemName: "headphones")
-                .font(.system(size: size * 0.35, weight: .light))
+                .font(.system(size: size * 0.34, weight: .light))
                 .foregroundStyle(
                     LinearGradient(
-                        colors: [Color.primary.opacity(0.92), Color.primary.opacity(0.55)],
+                        colors: [Color.primary.opacity(0.95), Color.primary.opacity(0.55)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 )
         case .neckband:
             Image(systemName: "beats.earphones")
-                .font(.system(size: size * 0.34, weight: .light))
+                .font(.system(size: size * 0.33, weight: .light))
                 .foregroundStyle(
                     LinearGradient(
-                        colors: [Color.primary.opacity(0.92), Color.primary.opacity(0.55)],
+                        colors: [Color.primary.opacity(0.95), Color.primary.opacity(0.55)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -121,8 +155,8 @@ private struct SingleStemBudShape: View {
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.primary.opacity(0.75),
-                                Color.primary.opacity(0.45)
+                                Color.primary.opacity(0.78),
+                                Color.primary.opacity(0.42)
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
@@ -135,8 +169,8 @@ private struct SingleStemBudShape: View {
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.primary.opacity(0.92),
-                                Color.primary.opacity(0.62)
+                                Color.primary.opacity(0.95),
+                                Color.primary.opacity(0.60)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -151,7 +185,7 @@ private struct SingleStemBudShape: View {
                     .offset(x: isLeft ? w * 0.38 : -w * 0.38, y: -h * 0.17)
 
                 Circle()
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.7))
+                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.75))
                     .frame(width: w * 0.14, height: w * 0.14)
                     .offset(x: isLeft ? -w * 0.06 : w * 0.06, y: -h * 0.16)
             }
@@ -171,7 +205,7 @@ private struct CompactBudShape: View {
                 RoundedRectangle(cornerRadius: w * 0.42, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Color.primary.opacity(0.90), Color.primary.opacity(0.55)],
+                            colors: [Color.primary.opacity(0.92), Color.primary.opacity(0.55)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -180,7 +214,7 @@ private struct CompactBudShape: View {
                     .rotationEffect(.degrees(isLeft ? -14 : 14))
 
                 Circle()
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.65))
+                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.7))
                     .frame(width: w * 0.20, height: w * 0.20)
                     .offset(x: isLeft ? -w * 0.10 : w * 0.10, y: -h * 0.04)
             }

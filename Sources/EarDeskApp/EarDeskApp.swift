@@ -30,6 +30,7 @@ struct EarDeskApp: App {
         Window("EarDesk", id: "main") {
             MainWindowView(coordinator: coordinator)
                 .frame(minWidth: 760, minHeight: 540)
+                .liquidWindowBackground()
                 .onAppear {
                     coordinator.start()
                 }

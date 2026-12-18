@@ -1,9 +1,9 @@
 import SwiftUI
 import EarDeskCore
 
-/// Ultra-smooth Apple Control Center Noise Control picker.
-/// Uses a GPU-accelerated geometric sliding indicator with fixed layout height
-/// so switching between Noise Cancellation, Off, and Transparency has zero vertical or horizontal jitter.
+/// Apple macOS 26 Liquid Glass Noise Control switcher.
+/// Combines a recessed clear-glass track with a real refractive Liquid Glass sliding lens
+/// using GPU-accelerated geometric offset so shifting ANC / Off / Transparency feels fluid with zero jitter.
 struct NoiseControlPicker: View {
     let supportedModes: [ListeningMode]
     let activeMode: ListeningMode
@@ -13,23 +13,25 @@ struct NoiseControlPicker: View {
 
     let onSelectMode: (ListeningMode) -> Void
 
+    @State private var hoveredMode: ListeningMode?
+
     private var selectedIndex: Int {
         supportedModes.firstIndex(of: activeMode) ?? 0
     }
 
-    private var trackHeight: CGFloat { compact ? 64 : 82 }
-    private var trackCornerRadius: CGFloat { compact ? 13 : 15 }
-    private var pillCornerRadius: CGFloat { compact ? 10 : 12 }
+    private var trackHeight: CGFloat { compact ? 66 : 86 }
+    private var trackCornerRadius: CGFloat { compact ? 16 : 20 }
+    private var pillCornerRadius: CGFloat { compact ? 13 : 16 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 0 : 10) {
+        VStack(alignment: .leading, spacing: compact ? 0 : 11) {
             if supportedModes.count <= 1 {
                 HStack(spacing: 10) {
                     Image(systemName: "ear.fill")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 32, height: 32)
+                        .liquidGlassCircle(clear: true)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Passive Isolation Only")
@@ -41,71 +43,116 @@ struct NoiseControlPicker: View {
                     Spacer()
                 }
                 .padding(12)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .liquidGlassCard(cornerRadius: 14, clear: true)
             } else {
-                // Fixed-height geometric sliding capsule — ZERO layout reflow on mode switches
-                GeometryReader { geo in
-                    let padding: CGFloat = 4
-                    let count = max(1, supportedModes.count)
-                    let innerWidth = max(0, geo.size.width - padding * 2)
-                    let segmentWidth = innerWidth / CGFloat(count)
-                    let pillOffsetX = padding + CGFloat(selectedIndex) * segmentWidth
+                LiquidGlassGroup(spacing: 4) {
+                    GeometryReader { geo in
+                        let padding: CGFloat = 5
+                        let count = max(1, supportedModes.count)
+                        let innerWidth = max(0, geo.size.width - padding * 2)
+                        let segmentWidth = innerWidth / CGFloat(count)
+                        let pillOffsetX = padding + CGFloat(selectedIndex) * segmentWidth
 
-                    ZStack(alignment: .leading) {
-                        // Track background
-                        RoundedRectangle(cornerRadius: trackCornerRadius, style: .continuous)
-                            .fill(Color.primary.opacity(0.055))
+                        ZStack(alignment: .leading) {
+                            // Recessed clear glass outer track
+                            RoundedRectangle(cornerRadius: trackCornerRadius, style: .continuous)
+                                .fill(Color.primary.opacity(0.05))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: trackCornerRadius, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+                                )
 
-                        // Sliding selection pill (pure GPU offset animation, zero bounce/jitter)
-                        RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
-                                    .strokeBorder(accentColor(for: activeMode).opacity(0.32), lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.09), radius: 5, x: 0, y: 2)
-                            .frame(width: max(0, segmentWidth), height: max(0, geo.size.height - padding * 2))
-                            .offset(x: pillOffsetX)
-                            .animation(.snappy(duration: 0.24, extraBounce: 0.0), value: selectedIndex)
-                            .animation(.easeInOut(duration: 0.20), value: activeMode)
+                            // Liquid Glass sliding selection lens (smooth critically-damped fluid momentum, zero jump)
+                            RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
+                                .fill(Color.clear)
+                                .frame(width: max(0, segmentWidth), height: max(0, geo.size.height - padding * 2))
+                                .liquidGlassCard(
+                                    cornerRadius: pillCornerRadius,
+                                    tint: activeMode.liquidPrimaryTint.opacity(0.24),
+                                    interactive: true
+                                )
+                                .overlay(
+                                    // Subtle inner specular sheen across top of active lens
+                                    RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color.white.opacity(0.20),
+                                                    Color.white.opacity(0.02),
+                                                    Color.clear
+                                                ],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
+                                        .allowsHitTesting(false)
+                                )
+                                .offset(x: pillOffsetX)
+                                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedIndex)
+                                .animation(.easeInOut(duration: 0.24), value: activeMode)
 
-                        // Interactive buttons layered cleanly on top
-                        HStack(spacing: 0) {
-                            ForEach(supportedModes) { mode in
-                                let isSelected = (activeMode == mode)
-                                Button {
-                                    onSelectMode(mode)
-                                } label: {
-                                    VStack(spacing: compact ? 4 : 6) {
-                                        ZStack {
-                                            Circle()
-                                                .fill(isSelected ? accentColor(for: mode) : Color.primary.opacity(0.08))
-                                                .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
+                            // Interactive mode segments
+                            HStack(spacing: 0) {
+                                ForEach(supportedModes) { mode in
+                                    let isSelected = (activeMode == mode)
+                                    let isHovered = (hoveredMode == mode) && !isSelected
 
-                                            Image(systemName: mode.sfSymbol)
-                                                .font(.system(size: compact ? 12.5 : 15, weight: .semibold))
-                                                .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.78))
+                                    Button {
+                                        onSelectMode(mode)
+                                    } label: {
+                                        VStack(spacing: compact ? 4 : 6) {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(
+                                                        isSelected
+                                                            ? AnyShapeStyle(
+                                                                LinearGradient(
+                                                                    colors: [mode.liquidPrimaryTint, mode.liquidSecondaryTint],
+                                                                    startPoint: .topLeading,
+                                                                    endPoint: .bottomTrailing
+                                                                )
+                                                            )
+                                                            : AnyShapeStyle(Color.primary.opacity(isHovered ? 0.13 : 0.08))
+                                                    )
+                                                    .frame(width: compact ? 30 : 36, height: compact ? 30 : 36)
+                                                    .shadow(
+                                                        color: isSelected ? mode.liquidPrimaryTint.opacity(0.38) : .clear,
+                                                        radius: 8,
+                                                        x: 0,
+                                                        y: 3
+                                                    )
+
+                                                Image(systemName: mode.sfSymbol)
+                                                    .font(.system(size: compact ? 13 : 15.5, weight: .semibold))
+                                                    .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(isHovered ? 0.92 : 0.74))
+                                                    .symbolEffect(.bounce.up, value: isSelected)
+                                            }
+                                            .scaleEffect(isSelected ? 1.03 : (isHovered ? 1.02 : 1.0))
+
+                                            Text(compact ? mode.shortName : mode.displayName)
+                                                .font(.system(size: compact ? 10.5 : 12, weight: .medium))
+                                                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                                .lineLimit(1)
                                         }
-
-                                        // Constant font weight prevents subpixel width jitter during transitions
-                                        Text(compact ? mode.shortName : mode.displayName)
-                                            .font(.system(size: compact ? 10.5 : 12, weight: .medium))
-                                            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                            .lineLimit(1)
+                                        .frame(width: segmentWidth, height: geo.size.height)
+                                        .contentShape(Rectangle())
                                     }
-                                    .frame(width: segmentWidth, height: geo.size.height)
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+                                    .onHover { hovering in
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            hoveredMode = hovering ? mode : (hoveredMode == mode ? nil : hoveredMode)
+                                        }
+                                    }
+                                    .animation(.spring(response: 0.30, dampingFraction: 0.82), value: isSelected)
                                 }
-                                .buttonStyle(.plain)
-                                .animation(.easeInOut(duration: 0.20), value: isSelected)
                             }
+                            .padding(.horizontal, padding)
                         }
-                        .padding(.horizontal, padding)
                     }
+                    .frame(height: trackHeight)
                 }
-                .frame(height: trackHeight)
 
-                // Strictly fixed single-line caption — never changes height
+                // Strictly fixed single-line caption — never shifts layout height
                 if !compact {
                     Text(singleLineCaption)
                         .font(.system(size: 12))
@@ -113,7 +160,8 @@ struct NoiseControlPicker: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(height: 17)
-                        .animation(.easeInOut(duration: 0.18), value: activeMode)
+                        .contentTransition(.opacity)
+                        .animation(.easeInOut(duration: 0.22), value: activeMode)
                 }
             }
         }
@@ -124,24 +172,15 @@ struct NoiseControlPicker: View {
         switch activeMode {
         case .noiseCancellation:
             if let db = ancDepthDB {
-                return "Blocks external ambient sound — rated up to \(db) dB."
+                return "Actively cancels external ambient noise — rated up to \(db) dB."
             }
-            return "Blocks surrounding ambient noise for focused listening."
+            return "Actively cancels surrounding ambient noise for focused listening."
         case .off:
-            return "Standard passive seal with active noise processing turned off."
+            return "Standard passive acoustic seal with active noise processing off."
         case .transparency:
             return "Lets outside voices and ambient sound pass through naturally."
         case .adaptive:
             return "Dynamically blends noise cancellation and transparency."
-        }
-    }
-
-    private func accentColor(for mode: ListeningMode) -> Color {
-        switch mode {
-        case .noiseCancellation: return Color(red: 0.04, green: 0.52, blue: 1.0)
-        case .transparency: return Color(red: 0.13, green: 0.72, blue: 0.65)
-        case .adaptive: return Color(red: 0.45, green: 0.38, blue: 0.96)
-        case .off: return Color(nsColor: .systemGray)
         }
     }
 }
