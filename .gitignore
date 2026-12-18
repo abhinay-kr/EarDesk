@@ -1,0 +1,17 @@
+# Swift Package Manager & Build Artifacts
+.build/
+.swiftpm/
+Packages/
+Package.resolved
+
+# Standalone macOS App Bundles & Distribution Outputs
+dist/
+*.app
+*.dmg
+*.icns
+
+# macOS & IDE
+.DS_Store
+*.xcuserdata
+*.xcscmblueprint
+DerivedData/
