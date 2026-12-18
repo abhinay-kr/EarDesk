@@ -10,12 +10,13 @@ import Foundation
 ///
 /// Verified vivo Vendor (`0x001B`) Command Map:
 /// - `0x0300` (v4, vendor `0x000A`): Handshake
-/// - `0x0202`–`0x0206` (v4): Notification registration chain
+/// - `0x0202`–`0x0206` (v4, empty payload): Notification registration chain
 /// - `0x0207` / `0x8207` (v4): Battery telemetry (Left, Right, Case, charging flags)
 /// - `0x0130` / `0x0230` / `0x8130` / `0x8230` (v3): Noise Control (00 ANC, 01 Off, 02 Transparency + reduceModel suffix)
 /// - `0x0118` / `0x0218` / `0x8118` / `0x8218` (v3): DeepX Sound Effects / EQ (00 Standard, 01 Clear Voice, 02 Mega Bass, 03 Clear High, 05 Audiobook)
-/// - `0x013E` / `0x023E` / `0x813E` / `0x823E` (v3): 3D Panoramic / Spatial Audio (00 Off, 01 On)
+/// - `0x0139` / `0x0239` / `0x8139` / `0x8239` (v3): 3D Panoramic / Spatial Audio (00 Off, 01 On; report `[00, state, ...]`)
 /// - `0x0103` / `0x0203` / `0x8103` / `0x8203` (v3): In-Ear Wearing Detection master toggle (00 Off, 01 On)
+/// - `0x020D` / `0x820D` (v3): Live Wear Sensor status (`bit2`=Left in ear, `bit3`=Right in ear)
 /// - `0x021C` / `0x821C` (v3): Firmware version string
 public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
     public static let rfcommUUID = "00000837-d102-11e1-9b23-00025b00a5a5"
@@ -101,16 +102,19 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
                 description: "GAIA v4 Handshake (0x0300)",
                 delayAfterSeconds: 0.10
             ),
-            // vivo v4 notification registration chain (0x0202..0x0206) for live pushes
-            Self.makePacket(version: 0x04, command: 0x0202, payload: [0x01], description: "Register vivo Notifications 1 (0x0202)", delayAfterSeconds: 0.06),
-            Self.makePacket(version: 0x04, command: 0x0204, payload: [0x01], description: "Register vivo Notifications 2 (0x0204)", delayAfterSeconds: 0.06),
-            Self.makePacket(version: 0x04, command: 0x0206, payload: [0x01], description: "Register vivo Notifications 3 (0x0206)", delayAfterSeconds: 0.06),
-            // Initial state sync: Battery (v4), ANC (v3), DeepX EQ (v3), 3D Spatial Audio (v3), Wear Detection (v3), Firmware (v3)
+            // Exact vivo v4 notification registration chain (0x0202..0x0206, EMPTY payload) to enable live push updates
+            Self.makePacket(version: 0x04, command: 0x0202, description: "Register Notifications 0x0202", delayAfterSeconds: 0.05),
+            Self.makePacket(version: 0x04, command: 0x0203, description: "Register Notifications 0x0203", delayAfterSeconds: 0.05),
+            Self.makePacket(version: 0x04, command: 0x0204, description: "Register Notifications 0x0204", delayAfterSeconds: 0.05),
+            Self.makePacket(version: 0x04, command: 0x0205, description: "Register Notifications 0x0205", delayAfterSeconds: 0.05),
+            Self.makePacket(version: 0x04, command: 0x0206, description: "Register Notifications 0x0206", delayAfterSeconds: 0.05),
+            // Initial state sync: Battery (v4), ANC (v3), DeepX EQ (v3), 3D Spatial Audio (v3), Wear Detection & Sensor (v3), Firmware (v3)
             Self.makePacket(version: 0x04, command: 0x0207, description: "Query L/R/Case Battery (0x0207 v4)", delayAfterSeconds: 0.06),
             Self.makePacket(version: 0x03, command: 0x0230, description: "Query Noise Control State (0x0230)", delayAfterSeconds: 0.06),
             Self.makePacket(version: 0x03, command: 0x0218, description: "Query DeepX Sound Effect (0x0218)", delayAfterSeconds: 0.06),
-            Self.makePacket(version: 0x03, command: 0x023E, description: "Query 3D Panoramic Audio (0x023E)", delayAfterSeconds: 0.06),
+            Self.makePacket(version: 0x03, command: 0x0239, description: "Query 3D Panoramic Audio (0x0239)", delayAfterSeconds: 0.06),
             Self.makePacket(version: 0x03, command: 0x0203, description: "Query In-Ear Detection (0x0203)", delayAfterSeconds: 0.06),
+            Self.makePacket(version: 0x03, command: 0x020D, description: "Query Live Wear State (0x020D)", delayAfterSeconds: 0.06),
             Self.makePacket(version: 0x03, command: 0x021C, description: "Query Firmware Version (0x021C)", delayAfterSeconds: 0.06)
         ]
     }
@@ -120,7 +124,7 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
             Self.makePacket(version: 0x04, command: 0x0207, description: "Poll Battery Telemetry (0x0207)"),
             Self.makePacket(version: 0x03, command: 0x0230, description: "Poll Noise Control Mode (0x0230)"),
             Self.makePacket(version: 0x03, command: 0x0218, description: "Poll DeepX EQ (0x0218)"),
-            Self.makePacket(version: 0x03, command: 0x023E, description: "Poll 3D Spatial Audio (0x023E)"),
+            Self.makePacket(version: 0x03, command: 0x0239, description: "Poll 3D Spatial Audio (0x0239)"),
             Self.makePacket(version: 0x03, command: 0x0203, description: "Poll In-Ear Detection (0x0203)")
         ]
     }
@@ -178,15 +182,15 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
         ]
     }
 
-    /// Verified vivo 3D Panoramic / Spatial Audio command: SET `0x013E` with `[0x01/0x00]`.
+    /// Verified vivo 3D Panoramic / Spatial Audio command from APK (`set_spatial_audio`): SET `0x0139` with `[0x01/0x00]`.
     public func encodeSpatialAudio(_ enabled: Bool) -> [OutgoingProtocolPacket] {
         let flag: UInt8 = enabled ? 0x01 : 0x00
         return [
             Self.makePacket(
                 version: 0x03,
-                command: 0x013E,
+                command: 0x0139,
                 payload: [flag],
-                description: "Set 3D Panoramic Audio -> \(enabled ? "ON" : "OFF") (0x013E [\(String(format: "%02X", flag))])",
+                description: "Set 3D Panoramic Audio -> \(enabled ? "ON" : "OFF") (0x0139 [\(String(format: "%02X", flag))])",
                 delayAfterSeconds: 0.04
             )
         ]
@@ -275,24 +279,29 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
                 return [.info("DeepX EQ ACK (status 0x\(String(format: "%02X", payload[0])))")]
             }
 
-        case 0x813E, 0x823E, 0x023E:
-            // Response format: `[0x00, state]` (or 1-byte ACK `[0x00]` on 0x813E)
+        case 0x8139, 0x8239, 0x0239, 0x813E, 0x823E:
+            // Response format: `[0x00, state, ...]` (e.g. `[0x00, 0x01, 0x01]` = ON, `[0x00, 0x00, 0x01]` = OFF)
             if payload.count >= 2 && payload[0] == 0x00 {
                 return [.spatialAudioUpdated(payload[1] != 0)]
-            } else if payload.count == 1 && command != 0x813E {
+            } else if payload.count == 1 && command != 0x8139 && command != 0x813E {
                 return [.spatialAudioUpdated(payload[0] != 0)]
             } else if payload.count == 1 {
                 return [.info("3D Spatial Audio ACK (status 0x\(String(format: "%02X", payload[0])))")]
             }
 
         case 0x8103, 0x8203:
-            // Response format: `[0x00, state]` or `[state]` (ignore 1-byte status ACK on 0x8103)
+            // Note: 0x8203 is multiplexed with notification registration ACK (empty/1-byte [0x00]) vs wear toggle `[0x00, state]`
             if payload.count >= 2 && payload[0] == 0x00 {
                 return [.inEarDetectionUpdated(payload[1] != 0)]
-            } else if payload.count == 1 && command == 0x8203 {
-                return [.inEarDetectionUpdated(payload[0] != 0)]
             } else if payload.count == 1 {
-                return [.info("In-Ear Detection ACK (status 0x\(String(format: "%02X", payload[0])))")]
+                return [.info("Wear Detection / Reg ACK (0x\(String(format: "%02X", payload[0])))")]
+            }
+
+        case 0x820D:
+            // Real-time wear state `[status=0x00, flags]`: bit2 (0x04) = Left worn, bit3 (0x08) = Right worn
+            if payload.count >= 2 && payload[0] == 0x00 {
+                let flags = payload[1]
+                return [.wearStatusUpdated(leftInEar: (flags & 0x04) != 0, rightInEar: (flags & 0x08) != 0)]
             }
 
         case 0x821C:

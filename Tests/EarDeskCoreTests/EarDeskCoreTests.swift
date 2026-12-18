@@ -88,28 +88,31 @@ struct EarDeskCoreTests {
         #expect(eqPackets.first?.data.hexString == "FF 03 00 01 00 1B 01 18 02")
         #expect(eqPackets.first?.bleData?.hexString == "00 1B 01 18 02")
 
-        // Verify 3D Panoramic / Spatial Audio (0x013E)
+        // Verify 3D Panoramic / Spatial Audio (0x0139)
         let spatialPackets = driver.encodeSpatialAudio(true)
-        #expect(spatialPackets.first?.data.hexString == "FF 03 00 01 00 1B 01 3E 01")
-        #expect(spatialPackets.first?.bleData?.hexString == "00 1B 01 3E 01")
+        #expect(spatialPackets.first?.data.hexString == "FF 03 00 01 00 1B 01 39 01")
+        #expect(spatialPackets.first?.bleData?.hexString == "00 1B 01 39 01")
 
         // Verify In-Ear Wearing Detection (0x0103)
         let wearPackets = driver.encodeInEarDetection(true)
         #expect(wearPackets.first?.data.hexString == "FF 03 00 01 00 1B 01 03 01")
         #expect(wearPackets.first?.bleData?.hexString == "00 1B 01 03 01")
 
-        // Verify bare BLE GATT response decoding for ANC (0x8230), EQ (0x8218), Spatial (0x823E), Wear (0x8203)
+        // Verify bare BLE GATT response decoding for ANC (0x8230), EQ (0x8218), Spatial (0x8239), Wear (0x8203), Live Wear (0x820D)
         let bleANC = VivoGAIAProtocolDriver.buildBLEFrame(command: 0x8230, payload: [0x00, 0x02, 0x03])
         #expect(driver.parseIncomingData(bleANC) == [.listeningModeUpdated(.transparency), .ancStrengthUpdated(.deep)])
 
         let bleEQ = VivoGAIAProtocolDriver.buildBLEFrame(command: 0x8218, payload: [0x00, 0x02])
         #expect(driver.parseIncomingData(bleEQ) == [.eqPresetUpdated(0x02)])
 
-        let bleSpatial = VivoGAIAProtocolDriver.buildBLEFrame(command: 0x823E, payload: [0x00, 0x01])
+        let bleSpatial = VivoGAIAProtocolDriver.buildBLEFrame(command: 0x8239, payload: [0x00, 0x01, 0x01])
         #expect(driver.parseIncomingData(bleSpatial) == [.spatialAudioUpdated(true)])
 
         let bleWear = VivoGAIAProtocolDriver.buildBLEFrame(command: 0x8203, payload: [0x00, 0x01])
         #expect(driver.parseIncomingData(bleWear) == [.inEarDetectionUpdated(true)])
+
+        let bleLiveWear = VivoGAIAProtocolDriver.buildBLEFrame(command: 0x820D, payload: [0x00, 0x0C])
+        #expect(driver.parseIncomingData(bleLiveWear) == [.wearStatusUpdated(leftInEar: true, rightInEar: true)])
 
         // Verify parsing battery response 0x8207 with status 0x00, L=85%, R=90%, Case=60%, Case charging (0x04)
         let batteryResp = VivoGAIAProtocolDriver.buildFrame(
