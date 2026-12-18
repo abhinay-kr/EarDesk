@@ -208,10 +208,13 @@ public final class EarphoneCoordinator {
     private func reconcilePairedDevices(_ rawDevices: [RawPairedBluetoothDevice]) {
         // Read IOKit battery dictionary off the main thread? It's tiny, keep snapshot fast and non-recursive.
         let systemBatteries = SystemBatteryReader.readAllBluetoothBatteries()
-        let existingByID = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+        // Safe deduplicating dictionary init (never traps if duplicate MAC entries arrive)
+        let existingByID = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var updatedList: [DiscoveredEarphone] = []
+        var seenAddresses = Set<String>()
 
         for raw in rawDevices {
+            guard seenAddresses.insert(raw.address).inserted else { continue }
             let serviceUUIDs = raw.services.map(\.uuid)
             let matchedProfile = EarphoneCatalog.matchProfile(
                 deviceName: raw.name,

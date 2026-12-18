@@ -140,7 +140,7 @@ public final class BluetoothManager: NSObject {
         btBackgroundQueue.async { [weak self] in
             guard let self else { return }
             let rawPaired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
-            var audioDevices: [RawPairedBluetoothDevice] = []
+            var audioDevicesByAddress: [String: RawPairedBluetoothDevice] = [:]
             var connectedObjRefs: [IOBluetoothDevice] = []
 
             for btDevice in rawPaired {
@@ -163,16 +163,35 @@ public final class BluetoothManager: NSObject {
                     connectedObjRefs.append(btDevice)
                 }
 
-                audioDevices.append(RawPairedBluetoothDevice(
-                    address: normalizedAddress,
-                    name: name,
-                    isConnected: isConnected,
-                    classOfDevice: cod,
-                    rssi: rssiVal,
-                    services: services,
-                    isAudioDevice: true
-                ))
+                // macOS IOBluetooth can return duplicate paired entries for the same MAC (e.g., Classic + BLE cache).
+                // Deduplicate safely by normalized MAC, preferring connected status and merging SDP services.
+                if let existing = audioDevicesByAddress[normalizedAddress] {
+                    var mergedServices = existing.services
+                    for svc in services where !mergedServices.contains(where: { $0.id == svc.id }) {
+                        mergedServices.append(svc)
+                    }
+                    audioDevicesByAddress[normalizedAddress] = RawPairedBluetoothDevice(
+                        address: normalizedAddress,
+                        name: (isConnected || existing.name == normalizedAddress) ? name : existing.name,
+                        isConnected: existing.isConnected || isConnected,
+                        classOfDevice: cod != 0 ? cod : existing.classOfDevice,
+                        rssi: rssiVal ?? existing.rssi,
+                        services: mergedServices,
+                        isAudioDevice: true
+                    )
+                } else {
+                    audioDevicesByAddress[normalizedAddress] = RawPairedBluetoothDevice(
+                        address: normalizedAddress,
+                        name: name,
+                        isConnected: isConnected,
+                        classOfDevice: cod,
+                        rssi: rssiVal,
+                        services: services,
+                        isAudioDevice: true
+                    )
+                }
             }
+            let audioDevices = Array(audioDevicesByAddress.values)
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
