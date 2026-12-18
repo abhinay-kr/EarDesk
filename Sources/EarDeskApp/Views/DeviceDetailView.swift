@@ -20,16 +20,16 @@ struct DeviceDetailView: View {
             )
 
             ScrollView {
-                LiquidGlassGroup(spacing: 18) {
-                    VStack(alignment: .leading, spacing: 18) {
+                LiquidGlassGroup(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 14) {
                         liquidHeroHeader
                         noiseControlSection
                         coreControlsSection
                         supportedFeaturesSection
                     }
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 16)
                 .frame(maxWidth: 740)
                 .frame(maxWidth: .infinity)
             }
@@ -154,7 +154,8 @@ struct DeviceDetailView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .liquidGlassPill(interactive: true, clear: true)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -210,10 +211,10 @@ struct DeviceDetailView: View {
                             coordinator.toggleMute(for: device.id)
                         } label: {
                             Image(systemName: audio.isMuted || audio.volume < 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(audio.isMuted ? Color.red : Color.secondary)
                                 .frame(width: 26, height: 26)
-                                .liquidGlassCircle(clear: true)
+                                .background(Color.primary.opacity(0.08), in: Circle())
                         }
                         .buttonStyle(.plain)
 
@@ -250,7 +251,7 @@ struct DeviceDetailView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Color.purple)
                             .frame(width: 26, height: 26)
-                            .liquidGlassCircle(tint: Color.purple.opacity(0.14), clear: true)
+                            .background(Color.purple.opacity(0.16), in: Circle())
 
                         Text("Sound Effect")
                             .font(.system(size: 13, weight: .medium))
@@ -354,7 +355,8 @@ struct DeviceDetailView: View {
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .liquidGlassPill(interactive: true, clear: true)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
             }
@@ -504,7 +506,7 @@ private struct LiquidToggleRow: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 26, height: 26)
-                .liquidGlassCircle(tint: tint.opacity(0.14), clear: true)
+                .background(tint.opacity(0.16), in: Circle())
 
             HStack(spacing: 6) {
                 Text(title)
@@ -515,7 +517,7 @@ private struct LiquidToggleRow: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .liquidGlassPill(interactive: false, clear: true)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
                 }
             }
 

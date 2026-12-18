@@ -49,6 +49,7 @@ struct MainWindowView: View {
             .animation(.easeInOut(duration: 0.22), value: coordinator.statusBannerMessage)
         }
         .navigationSplitViewStyle(.balanced)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {

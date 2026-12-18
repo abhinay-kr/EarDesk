@@ -1,12 +1,14 @@
 import SwiftUI
 import EarDeskCore
 
-/// Liquid Glass circular optical stage displaying vector earphone artwork with gentle acoustic ripples.
+/// Liquid Glass circular optical stage displaying sculpted vector earphone artwork.
+/// Applies `.liquidGlassCircle` directly to the artwork container so macOS 26 renders
+/// the earbuds crisply ON TOP of the refractive glass rather than behind a sibling glass layer.
 struct EarphoneArtworkView: View {
     let formFactor: DeviceFormFactor
     let listeningMode: ListeningMode
     let isConnected: Bool
-    var size: CGFloat = 108
+    var size: CGFloat = 104
 
     @State private var isHovered = false
     @State private var breathe = false
@@ -30,8 +32,8 @@ struct EarphoneArtworkView: View {
                 .fill(
                     RadialGradient(
                         colors: [
-                            primaryTint.opacity(isConnected ? 0.30 : 0.08),
-                            secondaryTint.opacity(isConnected ? 0.10 : 0.0),
+                            primaryTint.opacity(isConnected ? 0.34 : 0.08),
+                            secondaryTint.opacity(isConnected ? 0.12 : 0.0),
                             .clear
                         ],
                         center: .center,
@@ -41,11 +43,11 @@ struct EarphoneArtworkView: View {
                 )
                 .frame(width: size * 1.18, height: size * 1.18)
 
-            // Permanent gentle concentric acoustic rings (smoothly crossfaded, zero insert/remove pop)
+            // Permanent gentle concentric acoustic rings (crossfaded cleanly, zero pop)
             Circle()
                 .strokeBorder(
                     LinearGradient(
-                        colors: [primaryTint.opacity(0.32), secondaryTint.opacity(0.10)],
+                        colors: [primaryTint.opacity(0.38), secondaryTint.opacity(0.12)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -53,41 +55,26 @@ struct EarphoneArtworkView: View {
                 )
                 .frame(width: size * 0.94, height: size * 0.94)
                 .scaleEffect(breathe ? 1.04 : 0.98)
-                .opacity(showActiveAura ? 0.85 : 0.0)
+                .opacity(showActiveAura ? 0.90 : 0.0)
 
             Circle()
-                .strokeBorder(primaryTint.opacity(0.16), lineWidth: 0.9)
+                .strokeBorder(primaryTint.opacity(0.18), lineWidth: 0.9)
                 .frame(width: size * 1.06, height: size * 1.06)
                 .scaleEffect(breathe ? 1.07 : 0.99)
                 .opacity(showActiveAura ? 0.65 : 0.0)
 
-            // Real macOS 26 Liquid Glass circular crystal stage
-            Circle()
-                .fill(Color.clear)
-                .frame(width: size * 0.82, height: size * 0.82)
-                .liquidGlassCircle(
-                    tint: isConnected ? primaryTint.opacity(0.14) : nil,
-                    interactive: true
-                )
-                .overlay(
-                    // Subtle optical curved-glass sheen
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.24), Color.clear, Color.clear],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: size * 0.82, height: size * 0.82)
-                        .allowsHitTesting(false)
-                )
-
-            // Vector earphone sculpture
-            artworkLayer
-                .frame(width: size * 0.50, height: size * 0.50)
-                .opacity(isConnected ? 1.0 : 0.65)
-                .scaleEffect(isHovered ? 1.05 : 1.0)
+            // Earphone sculpture INSIDE the real macOS 26 Liquid Glass circle (applied directly to container!)
+            ZStack {
+                artworkLayer
+                    .frame(width: size * 0.50, height: size * 0.50)
+                    .opacity(isConnected ? 1.0 : 0.68)
+                    .scaleEffect(isHovered ? 1.06 : 1.0)
+            }
+            .frame(width: size * 0.80, height: size * 0.80)
+            .liquidGlassCircle(
+                tint: isConnected ? primaryTint.opacity(0.22) : nil,
+                interactive: true
+            )
         }
         .frame(width: size, height: size)
         .scaleEffect(isHovered ? 1.025 : 1.0)
@@ -113,17 +100,19 @@ struct EarphoneArtworkView: View {
                 SingleStemBudShape(isLeft: true)
                 SingleStemBudShape(isLeft: false)
             }
+            .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 2)
         case .stemlessEarbuds:
             HStack(spacing: size * 0.09) {
                 CompactBudShape(isLeft: true)
                 CompactBudShape(isLeft: false)
             }
+            .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 2)
         case .overEar:
             Image(systemName: "headphones")
                 .font(.system(size: size * 0.34, weight: .light))
                 .foregroundStyle(
                     LinearGradient(
-                        colors: [Color.primary.opacity(0.95), Color.primary.opacity(0.55)],
+                        colors: [Color.primary, Color.primary.opacity(0.65)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -133,7 +122,7 @@ struct EarphoneArtworkView: View {
                 .font(.system(size: size * 0.33, weight: .light))
                 .foregroundStyle(
                     LinearGradient(
-                        colors: [Color.primary.opacity(0.95), Color.primary.opacity(0.55)],
+                        colors: [Color.primary, Color.primary.opacity(0.65)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -144,20 +133,23 @@ struct EarphoneArtworkView: View {
 
 private struct SingleStemBudShape: View {
     let isLeft: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let topTone: Color = (colorScheme == .dark) ? Color.white : Color(white: 0.22)
+        let midTone: Color = (colorScheme == .dark) ? Color(white: 0.82) : Color(white: 0.42)
+        let ventTone: Color = (colorScheme == .dark) ? Color(white: 0.16) : Color(white: 0.85)
+
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
 
             ZStack {
+                // Stem
                 Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [
-                                Color.primary.opacity(0.78),
-                                Color.primary.opacity(0.42)
-                            ],
+                            colors: [topTone.opacity(0.92), midTone.opacity(0.75)],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
@@ -165,28 +157,28 @@ private struct SingleStemBudShape: View {
                     .frame(width: w * 0.28, height: h * 0.58)
                     .offset(x: isLeft ? -w * 0.08 : w * 0.08, y: h * 0.18)
 
-                RoundedRectangle(cornerRadius: w * 0.32, style: .continuous)
+                // Acoustic head housing
+                RoundedRectangle(cornerRadius: w * 0.34, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [
-                                Color.primary.opacity(0.95),
-                                Color.primary.opacity(0.60)
-                            ],
+                            colors: [topTone, midTone],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: w * 0.72, height: h * 0.44)
+                    .frame(width: w * 0.74, height: h * 0.45)
                     .offset(x: isLeft ? w * 0.06 : -w * 0.06, y: -h * 0.16)
 
+                // Silicone ear tip
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.28))
-                    .frame(width: w * 0.24, height: h * 0.26)
-                    .offset(x: isLeft ? w * 0.38 : -w * 0.38, y: -h * 0.17)
+                    .fill(topTone.opacity(0.45))
+                    .frame(width: w * 0.24, height: h * 0.27)
+                    .offset(x: isLeft ? w * 0.39 : -w * 0.39, y: -h * 0.17)
 
-                Circle()
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.75))
-                    .frame(width: w * 0.14, height: w * 0.14)
+                // Acoustic mesh vent
+                Capsule(style: .continuous)
+                    .fill(ventTone.opacity(0.85))
+                    .frame(width: w * 0.13, height: h * 0.16)
                     .offset(x: isLeft ? -w * 0.06 : w * 0.06, y: -h * 0.16)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -196,8 +188,13 @@ private struct SingleStemBudShape: View {
 
 private struct CompactBudShape: View {
     let isLeft: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let topTone: Color = (colorScheme == .dark) ? Color.white : Color(white: 0.22)
+        let midTone: Color = (colorScheme == .dark) ? Color(white: 0.78) : Color(white: 0.42)
+        let ventTone: Color = (colorScheme == .dark) ? Color(white: 0.16) : Color(white: 0.85)
+
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
@@ -205,7 +202,7 @@ private struct CompactBudShape: View {
                 RoundedRectangle(cornerRadius: w * 0.42, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Color.primary.opacity(0.92), Color.primary.opacity(0.55)],
+                            colors: [topTone, midTone],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -214,7 +211,7 @@ private struct CompactBudShape: View {
                     .rotationEffect(.degrees(isLeft ? -14 : 14))
 
                 Circle()
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.7))
+                    .fill(ventTone.opacity(0.8))
                     .frame(width: w * 0.20, height: w * 0.20)
                     .offset(x: isLeft ? -w * 0.10 : w * 0.10, y: -h * 0.04)
             }

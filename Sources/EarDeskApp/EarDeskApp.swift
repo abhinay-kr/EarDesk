@@ -29,7 +29,7 @@ struct EarDeskApp: App {
     var body: some Scene {
         Window("EarDesk", id: "main") {
             MainWindowView(coordinator: coordinator)
-                .frame(minWidth: 760, minHeight: 540)
+                .frame(minWidth: 760, minHeight: 620)
                 .liquidWindowBackground()
                 .onAppear {
                     coordinator.start()
@@ -37,7 +37,7 @@ struct EarDeskApp: App {
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified(showsTitle: true))
-        .defaultSize(width: 920, height: 640)
+        .defaultSize(width: 920, height: 720)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Earphones") {
