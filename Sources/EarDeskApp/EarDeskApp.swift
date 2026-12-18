@@ -25,12 +25,18 @@ final class EarDeskAppDelegate: NSObject, NSApplicationDelegate {
 struct EarDeskApp: App {
     @NSApplicationDelegateAdaptor(EarDeskAppDelegate.self) private var appDelegate
     @State private var coordinator = EarphoneCoordinator()
+    @AppStorage("earDeskAppearanceStyle") private var appearanceRaw: String = AppAppearanceStyle.liquidGlass.rawValue
+
+    private var appearanceStyle: AppAppearanceStyle {
+        AppAppearanceStyle(rawValue: appearanceRaw) ?? .liquidGlass
+    }
 
     var body: some Scene {
         Window("EarDesk", id: "main") {
             MainWindowView(coordinator: coordinator)
+                .environment(\.earDeskAppearanceStyle, appearanceStyle)
                 .frame(minWidth: 760, minHeight: 620)
-                .liquidWindowBackground()
+                .adaptiveWindowBackground(appearanceStyle)
                 .onAppear {
                     coordinator.start()
                 }
@@ -56,11 +62,36 @@ struct EarDeskApp: App {
                     }
                 }
             }
+
+            CommandGroup(after: .sidebar) {
+                Menu("Appearance Style") {
+                    ForEach(AppAppearanceStyle.allCases) { style in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                appearanceRaw = style.rawValue
+                            }
+                        } label: {
+                            if appearanceStyle == style {
+                                Label(style.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(style.displayName)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Apple Control Center-inspired Menu Bar Companion
+        // Native macOS Settings Window (⌘,)
+        Settings {
+            EarDeskSettingsView(isPresentedAsSheet: false)
+                .environment(\.earDeskAppearanceStyle, appearanceStyle)
+        }
+
+        // Control Center Menu Bar Companion
         MenuBarExtra {
             MenuBarPopoverView(coordinator: coordinator)
+                .environment(\.earDeskAppearanceStyle, appearanceStyle)
         } label: {
             menuBarLabel
         }

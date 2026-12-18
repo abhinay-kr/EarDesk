@@ -54,7 +54,7 @@ struct SidebarView: View {
 
             Divider().opacity(0.5)
 
-            // Bottom Liquid Glass utility action bar
+            // Lightweight sidebar footer (avoids Metal glass re-compositing during sidebar slide!)
             VStack(spacing: 6) {
                 Button(action: onOpenCatalog) {
                     HStack {
@@ -69,7 +69,8 @@ struct SidebarView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .liquidGlassPill(interactive: true, clear: true)
+                    .background(Color.primary.opacity(0.065), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
 

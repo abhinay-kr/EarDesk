@@ -3,12 +3,18 @@ import EarDeskCore
 
 struct MainWindowView: View {
     @Bindable var coordinator: EarphoneCoordinator
+    @AppStorage("earDeskAppearanceStyle") private var appearanceRaw: String = AppAppearanceStyle.liquidGlass.rawValue
 
     @State private var showingCatalog = false
     @State private var showingMoreInfo = false
     @State private var showingInspector = false
+    @State private var showingSettings = false
     @State private var editingCustomProfileFor: DiscoveredEarphone?
     @State private var showingNewCustomProfile = false
+
+    private var appearanceStyle: AppAppearanceStyle {
+        AppAppearanceStyle(rawValue: appearanceRaw) ?? .liquidGlass
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -17,7 +23,7 @@ struct MainWindowView: View {
                 onOpenCatalog: { showingCatalog = true },
                 onAddCustomProfile: { showingNewCustomProfile = true }
             )
-            .navigationSplitViewColumnWidth(min: 225, ideal: 248, max: 295)
+            .navigationSplitViewColumnWidth(min: 215, ideal: 235, max: 270)
         } detail: {
             ZStack(alignment: .bottom) {
                 if let device = coordinator.selectedDevice {
@@ -49,7 +55,7 @@ struct MainWindowView: View {
             .animation(.easeInOut(duration: 0.22), value: coordinator.statusBannerMessage)
         }
         .navigationSplitViewStyle(.balanced)
-        .toolbarBackground(.hidden, for: .windowToolbar)
+        .toolbarBackground(appearanceStyle == .liquidGlass ? .hidden : .automatic, for: .windowToolbar)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -78,6 +84,32 @@ struct MainWindowView: View {
                             editingCustomProfileFor = device
                         } label: {
                             Label("Customize Profile…", systemImage: "slider.horizontal.3")
+                        }
+
+                        Divider()
+
+                        Menu {
+                            ForEach(AppAppearanceStyle.allCases) { style in
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        appearanceRaw = style.rawValue
+                                    }
+                                } label: {
+                                    if appearanceStyle == style {
+                                        Label(style.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Label(style.displayName, systemImage: style.sfSymbol)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("Appearance (\(appearanceStyle.displayName))", systemImage: appearanceStyle.sfSymbol)
+                        }
+
+                        Button {
+                            showingSettings = true
+                        } label: {
+                            Label("Settings…", systemImage: "gearshape")
                         }
 
                         Divider()
@@ -124,6 +156,9 @@ struct MainWindowView: View {
         .sheet(isPresented: $showingNewCustomProfile) {
             CustomProfileSheet(coordinator: coordinator, existingDevice: nil)
         }
+        .sheet(isPresented: $showingSettings) {
+            EarDeskSettingsView(isPresentedAsSheet: true)
+        }
     }
 
     private var emptyStateView: some View {
@@ -158,6 +193,6 @@ struct MainWindowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LiquidAmbientBackdrop(listeningMode: .noiseCancellation, isConnected: true))
+        .background(EarDeskBackdrop(listeningMode: .noiseCancellation, isConnected: true))
     }
 }

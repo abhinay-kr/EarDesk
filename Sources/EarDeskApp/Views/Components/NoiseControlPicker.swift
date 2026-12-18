@@ -16,6 +16,7 @@ struct NoiseControlPicker: View {
 
     @State private var hoveredMode: ListeningMode?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.earDeskAppearanceStyle) private var appearanceStyle
 
     private var selectedIndex: Int {
         supportedModes.firstIndex(of: activeMode) ?? 0
@@ -75,50 +76,60 @@ struct NoiseControlPicker: View {
                             )
                             .zIndex(0)
 
-                        // Layer 1: Luminous sculpted specular sliding glass lens (strictly behind buttons!)
-                        lensShape
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                lensShape.fill(
-                                    LinearGradient(
-                                        colors: [
-                                            activeMode.liquidPrimaryTint.opacity(colorScheme == .dark ? 0.34 : 0.22),
-                                            activeMode.liquidSecondaryTint.opacity(colorScheme == .dark ? 0.18 : 0.10)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
+                        // Layer 1: Adaptive sliding lens (Liquid Glass specular lens vs Classic elevated capsule)
+                        Group {
+                            if appearanceStyle == .liquidGlass {
+                                lensShape
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        lensShape.fill(
+                                            LinearGradient(
+                                                colors: [
+                                                    activeMode.liquidPrimaryTint.opacity(colorScheme == .dark ? 0.34 : 0.22),
+                                                    activeMode.liquidSecondaryTint.opacity(colorScheme == .dark ? 0.18 : 0.10)
+                                                ],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        )
                                     )
-                                )
-                            )
-                            .overlay(
-                                // Top curved-glass specular catch-light
-                                lensShape.fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(colorScheme == .dark ? 0.22 : 0.55),
-                                            Color.white.opacity(0.03),
-                                            Color.clear
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
+                                    .overlay(
+                                        lensShape.fill(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color.white.opacity(colorScheme == .dark ? 0.22 : 0.55),
+                                                    Color.white.opacity(0.03),
+                                                    Color.clear
+                                                ],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
                                     )
-                                )
-                            )
-                            .overlay(
-                                SpecularGlassRim(shape: lensShape, tint: activeMode.liquidPrimaryTint)
-                            )
-                            .shadow(
-                                color: activeMode.liquidPrimaryTint.opacity(colorScheme == .dark ? 0.28 : 0.18),
-                                radius: 10,
-                                x: 0,
-                                y: 3
-                            )
-                            .frame(width: max(0, segmentWidth), height: max(0, geo.size.height - padding * 2))
-                            .offset(x: pillOffsetX)
-                            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedIndex)
-                            .animation(.easeInOut(duration: 0.22), value: activeMode)
-                            .allowsHitTesting(false)
-                            .zIndex(1)
+                                    .overlay(
+                                        SpecularGlassRim(shape: lensShape, tint: activeMode.liquidPrimaryTint)
+                                    )
+                                    .shadow(
+                                        color: activeMode.liquidPrimaryTint.opacity(colorScheme == .dark ? 0.28 : 0.18),
+                                        radius: 10,
+                                        x: 0,
+                                        y: 3
+                                    )
+                            } else {
+                                lensShape
+                                    .fill(Color(nsColor: .controlBackgroundColor))
+                                    .overlay(
+                                        lensShape.strokeBorder(activeMode.liquidPrimaryTint.opacity(0.32), lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.10), radius: 5, x: 0, y: 2)
+                            }
+                        }
+                        .frame(width: max(0, segmentWidth), height: max(0, geo.size.height - padding * 2))
+                        .offset(x: pillOffsetX)
+                        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: selectedIndex)
+                        .animation(.easeInOut(duration: 0.20), value: activeMode)
+                        .allowsHitTesting(false)
+                        .zIndex(1)
 
                         // Layer 2: Crisp mode icons & labels always on top
                         HStack(spacing: 0) {

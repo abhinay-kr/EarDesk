@@ -1,7 +1,48 @@
 import SwiftUI
 import EarDeskCore
 
-// MARK: - Listening Mode Liquid Palette
+// MARK: - User-Selectable Appearance Style (Liquid Glass vs Classic Native)
+
+enum AppAppearanceStyle: String, CaseIterable, Identifiable {
+    case liquidGlass = "liquid_glass"
+    case classic = "classic"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .liquidGlass: return "Liquid Glass"
+        case .classic: return "Classic Native"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .liquidGlass: return "macOS 26 refractive glass lenses & ambient lighting"
+        case .classic: return "Clean, minimal macOS System Settings surfaces"
+        }
+    }
+
+    var sfSymbol: String {
+        switch self {
+        case .liquidGlass: return "sparkles.rectangle.stack"
+        case .classic: return "macwindow"
+        }
+    }
+}
+
+private struct EarDeskAppearanceStyleKey: EnvironmentKey {
+    static let defaultValue: AppAppearanceStyle = .liquidGlass
+}
+
+extension EnvironmentValues {
+    var earDeskAppearanceStyle: AppAppearanceStyle {
+        get { self[EarDeskAppearanceStyleKey.self] }
+        set { self[EarDeskAppearanceStyleKey.self] = newValue }
+    }
+}
+
+// MARK: - Listening Mode Palette
 
 extension ListeningMode {
     var liquidPrimaryTint: Color {
@@ -31,16 +72,17 @@ extension ListeningMode {
     }
 }
 
-// MARK: - Ambient Liquid Light Canvas (Behind Glass Panels)
+// MARK: - High-Performance Backdrop (Zero GeometryReader / Zero Sidebar Resize Lag!)
 
-/// Subtle, living atmospheric backdrop that gives macOS 26 Liquid Glass rich optical refraction & color lensing.
-struct LiquidAmbientBackdrop: View {
+/// Lightweight GPU-friendly backdrop that switches seamlessly between Liquid Glass atmospheric light
+/// and Classic Native macOS System Settings window chrome, with ZERO GeometryReader reflow during sidebar animations.
+struct EarDeskBackdrop: View {
     let listeningMode: ListeningMode
     let isConnected: Bool
     var intensity: Double = 1.0
 
+    @Environment(\.earDeskAppearanceStyle) private var appearanceStyle
     @Environment(\.colorScheme) private var colorScheme
-    @State private var drift = false
 
     private var primary: Color {
         isConnected ? listeningMode.liquidPrimaryTint : Color(red: 0.42, green: 0.50, blue: 0.65)
@@ -51,151 +93,153 @@ struct LiquidAmbientBackdrop: View {
     }
 
     private var baseOpacity: Double {
-        let schemeScale = (colorScheme == .dark) ? 0.24 : 0.15
+        let schemeScale = (colorScheme == .dark) ? 0.24 : 0.14
         return schemeScale * intensity
     }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                // Base translucent surface
-                Rectangle()
-                    .fill(.ultraThinMaterial)
+        Group {
+            if appearanceStyle == .liquidGlass {
+                ZStack {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
 
-                // Top-left luminous caustic orb
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                primary.opacity(baseOpacity * 1.15),
-                                primary.opacity(baseOpacity * 0.35),
-                                .clear
-                            ],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.55
-                        )
-                    )
-                    .frame(width: geo.size.width * 0.9, height: geo.size.width * 0.9)
-                    .offset(
-                        x: -geo.size.width * (drift ? 0.22 : 0.30),
-                        y: -geo.size.height * (drift ? 0.30 : 0.22)
+                    RadialGradient(
+                        colors: [primary.opacity(baseOpacity * 1.15), primary.opacity(baseOpacity * 0.28), .clear],
+                        center: UnitPoint(x: 0.18, y: 0.14),
+                        startRadius: 10,
+                        endRadius: 420
                     )
 
-                // Bottom-right counter-glow orb
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                secondary.opacity(baseOpacity * 0.95),
-                                secondary.opacity(baseOpacity * 0.25),
-                                .clear
-                            ],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: max(geo.size.width, geo.size.height) * 0.52
-                        )
+                    RadialGradient(
+                        colors: [secondary.opacity(baseOpacity * 0.90), secondary.opacity(baseOpacity * 0.20), .clear],
+                        center: UnitPoint(x: 0.85, y: 0.86),
+                        startRadius: 10,
+                        endRadius: 420
                     )
-                    .frame(width: geo.size.width * 0.85, height: geo.size.width * 0.85)
-                    .offset(
-                        x: geo.size.width * (drift ? 0.32 : 0.24),
-                        y: geo.size.height * (drift ? 0.26 : 0.34)
-                    )
+                }
+                .drawingGroup()
+                .animation(.easeInOut(duration: 0.45), value: listeningMode)
+                .animation(.easeInOut(duration: 0.45), value: isConnected)
+            } else {
+                Color(nsColor: .windowBackgroundColor)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.55), value: listeningMode)
-        .animation(.easeInOut(duration: 0.55), value: isConnected)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 9.0).repeatForever(autoreverses: true)) {
-                drift = true
-            }
-        }
     }
 }
 
-// MARK: - Native macOS 26 Liquid Glass Modifiers (with Graceful Fallbacks)
+// MARK: - Directional Specular Rim
 
-/// Directional specular glass rim highlight (catches top-leading light like physical curved Apple Liquid Glass).
 struct SpecularGlassRim<S: InsettableShape>: View {
     let shape: S
     let tint: Color?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let topAlpha: Double = (colorScheme == .dark) ? 0.30 : 0.65
-        let bottomAlpha: Double = (colorScheme == .dark) ? 0.08 : 0.16
+        let topAlpha: Double = (colorScheme == .dark) ? 0.28 : 0.62
+        let bottomAlpha: Double = (colorScheme == .dark) ? 0.07 : 0.15
 
         shape
             .strokeBorder(
                 LinearGradient(
                     colors: [
                         Color.white.opacity(topAlpha),
-                        (tint ?? Color.white).opacity(topAlpha * 0.35),
+                        (tint ?? Color.white).opacity(topAlpha * 0.32),
                         Color.white.opacity(bottomAlpha)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: 0.9
+                lineWidth: 0.85
             )
             .allowsHitTesting(false)
     }
 }
 
-struct LiquidGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+// MARK: - Adaptive Surface Modifier (Respects Liquid Glass vs Classic Native Setting)
+
+struct AdaptiveSurfaceModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let tint: Color?
     let interactive: Bool
     let clearStyle: Bool
 
+    @Environment(\.earDeskAppearanceStyle) private var appearanceStyle
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            let base: Glass = clearStyle ? .clear : .regular
-            let tinted: Glass = tint.map { base.tint($0) } ?? base
-            let finalGlass: Glass = interactive ? tinted.interactive() : tinted
+        if appearanceStyle == .liquidGlass {
+            if #available(macOS 26.0, *) {
+                let base: Glass = clearStyle ? .clear : .regular
+                let tinted: Glass = tint.map { base.tint($0) } ?? base
+                let finalGlass: Glass = interactive ? tinted.interactive() : tinted
 
-            content
-                .glassEffect(finalGlass, in: shape)
-                .overlay(SpecularGlassRim(shape: shape, tint: tint))
+                content
+                    .glassEffect(finalGlass, in: shape)
+                    .overlay(SpecularGlassRim(shape: shape, tint: tint))
+            } else {
+                content
+                    .background {
+                        shape
+                            .fill(clearStyle ? .ultraThinMaterial : .regularMaterial)
+                            .overlay {
+                                if let tint {
+                                    shape.fill(tint.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                                }
+                            }
+                    }
+                    .overlay(SpecularGlassRim(shape: shape, tint: tint))
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.07), radius: 12, x: 0, y: 5)
+            }
         } else {
+            // Classic Native macOS System Settings aesthetic
             content
                 .background {
                     shape
-                        .fill(clearStyle ? .ultraThinMaterial : .regularMaterial)
+                        .fill(
+                            clearStyle
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.04)
+                                : Color(nsColor: .controlBackgroundColor).opacity(0.92)
+                        )
                         .overlay {
-                            if let tint {
-                                shape.fill(tint.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                            if let tint, !clearStyle {
+                                shape.fill(tint.opacity(0.05))
                             }
                         }
                 }
-                .overlay(SpecularGlassRim(shape: shape, tint: tint))
-                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.08), radius: 14, x: 0, y: 6)
+                .overlay(
+                    shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 0.75)
+                )
         }
     }
 }
 
-/// Wraps grouped glass elements in Apple's native `GlassEffectContainer` on macOS 26+.
-struct LiquidGlassGroup<Content: View>: View {
-    let spacing: CGFloat
-    @ViewBuilder var content: () -> Content
+struct AdaptiveButtonStyleModifier: ViewModifier {
+    let prominent: Bool
+    @Environment(\.earDeskAppearanceStyle) private var appearanceStyle
 
-    init(spacing: CGFloat = 12, @ViewBuilder content: @escaping () -> Content) {
-        self.spacing = spacing
-        self.content = content
-    }
-
-    var body: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content()
+    func body(content: Content) -> some View {
+        if appearanceStyle == .liquidGlass {
+            if #available(macOS 26.0, *) {
+                if prominent {
+                    content.buttonStyle(.glassProminent)
+                } else {
+                    content.buttonStyle(.glass)
+                }
+            } else {
+                if prominent {
+                    content.buttonStyle(.borderedProminent)
+                } else {
+                    content.buttonStyle(.bordered)
+                }
             }
         } else {
-            content()
+            if prominent {
+                content.buttonStyle(.borderedProminent)
+            } else {
+                content.buttonStyle(.bordered)
+            }
         }
     }
 }
@@ -208,7 +252,7 @@ extension View {
         clear: Bool = false
     ) -> some View {
         modifier(
-            LiquidGlassSurfaceModifier(
+            AdaptiveSurfaceModifier(
                 shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
                 tint: tint,
                 interactive: interactive,
@@ -223,7 +267,7 @@ extension View {
         clear: Bool = false
     ) -> some View {
         modifier(
-            LiquidGlassSurfaceModifier(
+            AdaptiveSurfaceModifier(
                 shape: Capsule(),
                 tint: tint,
                 interactive: interactive,
@@ -238,7 +282,7 @@ extension View {
         clear: Bool = false
     ) -> some View {
         modifier(
-            LiquidGlassSurfaceModifier(
+            AdaptiveSurfaceModifier(
                 shape: Circle(),
                 tint: tint,
                 interactive: interactive,
@@ -247,25 +291,10 @@ extension View {
         )
     }
 
-    /// Applies macOS 26 native `.buttonStyle(.glass)` with clean fallback on older macOS.
-    @ViewBuilder
     func liquidGlassButtonStyle(prominent: Bool = false) -> some View {
-        if #available(macOS 26.0, *) {
-            if prominent {
-                self.buttonStyle(.glassProminent)
-            } else {
-                self.buttonStyle(.glass)
-            }
-        } else {
-            if prominent {
-                self.buttonStyle(.borderedProminent)
-            } else {
-                self.buttonStyle(.bordered)
-            }
-        }
+        modifier(AdaptiveButtonStyleModifier(prominent: prominent))
     }
 
-    /// Applies macOS 26 Liquid Glass soft scroll edge fade under floating toolbar chrome.
     @ViewBuilder
     func liquidScrollEdgeFade() -> some View {
         if #available(macOS 26.0, *) {
@@ -275,10 +304,9 @@ extension View {
         }
     }
 
-    /// Applies translucent window background on macOS 15+ so desktop light bleeds cleanly through Liquid Glass.
     @ViewBuilder
-    func liquidWindowBackground() -> some View {
-        if #available(macOS 15.0, *) {
+    func adaptiveWindowBackground(_ style: AppAppearanceStyle) -> some View {
+        if style == .liquidGlass, #available(macOS 15.0, *) {
             self.containerBackground(.ultraThinMaterial, for: .window)
         } else {
             self

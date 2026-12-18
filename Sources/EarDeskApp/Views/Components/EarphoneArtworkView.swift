@@ -1,17 +1,16 @@
 import SwiftUI
 import EarDeskCore
 
-/// Liquid Glass circular optical stage displaying sculpted vector earphone artwork.
-/// Applies `.liquidGlassCircle` directly to the artwork container so macOS 26 renders
-/// the earbuds crisply ON TOP of the refractive glass rather than behind a sibling glass layer.
+/// Circular earphone artwork stage adapting smoothly between Liquid Glass and Classic Native styles.
+/// Zero continuous background animations so sidebar toggles stay silky-smooth at 120fps.
 struct EarphoneArtworkView: View {
     let formFactor: DeviceFormFactor
     let listeningMode: ListeningMode
     let isConnected: Bool
-    var size: CGFloat = 104
+    var size: CGFloat = 100
 
+    @Environment(\.earDeskAppearanceStyle) private var appearanceStyle
     @State private var isHovered = false
-    @State private var breathe = false
 
     private var primaryTint: Color {
         isConnected ? listeningMode.liquidPrimaryTint : .secondary
@@ -27,69 +26,54 @@ struct EarphoneArtworkView: View {
 
     var body: some View {
         ZStack {
-            // Soft luminous ambient halo behind glass orb
+            // Soft ambient halo behind orb
             Circle()
                 .fill(
                     RadialGradient(
                         colors: [
-                            primaryTint.opacity(isConnected ? 0.34 : 0.08),
-                            secondaryTint.opacity(isConnected ? 0.12 : 0.0),
+                            primaryTint.opacity(isConnected ? (appearanceStyle == .liquidGlass ? 0.30 : 0.18) : 0.06),
+                            secondaryTint.opacity(isConnected ? 0.08 : 0.0),
                             .clear
                         ],
                         center: .center,
                         startRadius: size * 0.12,
-                        endRadius: size * 0.60
+                        endRadius: size * 0.58
                     )
                 )
-                .frame(width: size * 1.18, height: size * 1.18)
+                .frame(width: size * 1.15, height: size * 1.15)
 
-            // Permanent gentle concentric acoustic rings (crossfaded cleanly, zero pop)
+            // Calm concentric acoustic rings (only animate when listening mode changes — zero continuous GPU overhead!)
             Circle()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [primaryTint.opacity(0.38), secondaryTint.opacity(0.12)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.0
-                )
-                .frame(width: size * 0.94, height: size * 0.94)
-                .scaleEffect(breathe ? 1.04 : 0.98)
-                .opacity(showActiveAura ? 0.90 : 0.0)
+                .strokeBorder(primaryTint.opacity(0.32), lineWidth: 1.0)
+                .frame(width: size * 0.93, height: size * 0.93)
+                .opacity(showActiveAura ? 0.85 : 0.0)
 
             Circle()
-                .strokeBorder(primaryTint.opacity(0.18), lineWidth: 0.9)
-                .frame(width: size * 1.06, height: size * 1.06)
-                .scaleEffect(breathe ? 1.07 : 0.99)
-                .opacity(showActiveAura ? 0.65 : 0.0)
+                .strokeBorder(primaryTint.opacity(0.14), lineWidth: 0.9)
+                .frame(width: size * 1.04, height: size * 1.04)
+                .opacity(showActiveAura ? 0.60 : 0.0)
 
-            // Earphone sculpture INSIDE the real macOS 26 Liquid Glass circle (applied directly to container!)
+            // Earphone sculpture directly inside adaptive circular surface
             ZStack {
                 artworkLayer
                     .frame(width: size * 0.50, height: size * 0.50)
                     .opacity(isConnected ? 1.0 : 0.68)
-                    .scaleEffect(isHovered ? 1.06 : 1.0)
             }
             .frame(width: size * 0.80, height: size * 0.80)
             .liquidGlassCircle(
-                tint: isConnected ? primaryTint.opacity(0.22) : nil,
-                interactive: true
+                tint: isConnected ? primaryTint.opacity(0.20) : nil,
+                interactive: appearanceStyle == .liquidGlass
             )
         }
         .frame(width: size, height: size)
         .scaleEffect(isHovered ? 1.025 : 1.0)
         .onHover { hovering in
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+            withAnimation(.easeOut(duration: 0.18)) {
                 isHovered = hovering
             }
         }
-        .animation(.easeInOut(duration: 0.35), value: listeningMode)
-        .animation(.easeInOut(duration: 0.35), value: isConnected)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
-                breathe = true
-            }
-        }
+        .animation(.easeInOut(duration: 0.28), value: listeningMode)
+        .animation(.easeInOut(duration: 0.28), value: isConnected)
     }
 
     @ViewBuilder
@@ -100,13 +84,13 @@ struct EarphoneArtworkView: View {
                 SingleStemBudShape(isLeft: true)
                 SingleStemBudShape(isLeft: false)
             }
-            .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 2)
+            .shadow(color: Color.black.opacity(0.22), radius: 3, x: 0, y: 2)
         case .stemlessEarbuds:
             HStack(spacing: size * 0.09) {
                 CompactBudShape(isLeft: true)
                 CompactBudShape(isLeft: false)
             }
-            .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 2)
+            .shadow(color: Color.black.opacity(0.22), radius: 3, x: 0, y: 2)
         case .overEar:
             Image(systemName: "headphones")
                 .font(.system(size: size * 0.34, weight: .light))
@@ -145,7 +129,6 @@ private struct SingleStemBudShape: View {
             let h = geo.size.height
 
             ZStack {
-                // Stem
                 Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
@@ -157,7 +140,6 @@ private struct SingleStemBudShape: View {
                     .frame(width: w * 0.28, height: h * 0.58)
                     .offset(x: isLeft ? -w * 0.08 : w * 0.08, y: h * 0.18)
 
-                // Acoustic head housing
                 RoundedRectangle(cornerRadius: w * 0.34, style: .continuous)
                     .fill(
                         LinearGradient(
@@ -169,13 +151,11 @@ private struct SingleStemBudShape: View {
                     .frame(width: w * 0.74, height: h * 0.45)
                     .offset(x: isLeft ? w * 0.06 : -w * 0.06, y: -h * 0.16)
 
-                // Silicone ear tip
                 Capsule(style: .continuous)
                     .fill(topTone.opacity(0.45))
                     .frame(width: w * 0.24, height: h * 0.27)
                     .offset(x: isLeft ? w * 0.39 : -w * 0.39, y: -h * 0.17)
 
-                // Acoustic mesh vent
                 Capsule(style: .continuous)
                     .fill(ventTone.opacity(0.85))
                     .frame(width: w * 0.13, height: h * 0.16)

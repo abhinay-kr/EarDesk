@@ -8,14 +8,13 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         ZStack {
-            LiquidAmbientBackdrop(
+            EarDeskBackdrop(
                 listeningMode: coordinator.primaryActiveDevice?.activeListeningMode ?? .off,
                 isConnected: coordinator.primaryActiveDevice?.connectionState.isConnected ?? false,
                 intensity: 0.9
             )
 
-            LiquidGlassGroup(spacing: 12) {
-                VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 14) {
                     if let device = coordinator.primaryActiveDevice {
                         // Header
                         HStack(spacing: 12) {
@@ -248,8 +247,7 @@ struct MenuBarPopoverView: View {
                         .padding(.leading, 8)
                     }
                 }
-            }
-            .padding(16)
+                .padding(16)
         }
         .frame(width: 332)
     }

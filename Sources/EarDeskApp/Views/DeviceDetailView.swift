@@ -13,20 +13,18 @@ struct DeviceDetailView: View {
 
     var body: some View {
         ZStack {
-            // Subtle living optical light canvas that feeds real Liquid Glass refraction
-            LiquidAmbientBackdrop(
+            // Zero-GeometryReader adaptive backdrop (zero lag during sidebar toggle!)
+            EarDeskBackdrop(
                 listeningMode: device.activeListeningMode,
                 isConnected: device.connectionState.isConnected
             )
 
             ScrollView {
-                LiquidGlassGroup(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        liquidHeroHeader
-                        noiseControlSection
-                        coreControlsSection
-                        supportedFeaturesSection
-                    }
+                VStack(alignment: .leading, spacing: 14) {
+                    liquidHeroHeader
+                    noiseControlSection
+                    coreControlsSection
+                    supportedFeaturesSection
                 }
                 .padding(.horizontal, 26)
                 .padding(.vertical, 16)
@@ -361,7 +359,8 @@ struct DeviceDetailView: View {
                 .buttonStyle(.plain)
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 260), spacing: 9)], spacing: 9) {
+            // Fixed 3-column grid prevents column-count snapping/jitter when the sidebar opens or closes!
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 3), spacing: 9) {
                 ForEach(supportedChips, id: \.title) { chip in
                     LiquidFeatureTile(
                         icon: chip.icon,
