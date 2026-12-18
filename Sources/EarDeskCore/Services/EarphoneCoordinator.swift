@@ -17,10 +17,14 @@ public final class EarphoneCoordinator {
     public var activeFindMyChannel: FindMyEarphonePlayer.Channel?
     public var isRefreshing: Bool = false
     public var statusBannerMessage: String?
+    public private(set) var pendingSlotsByDevice: [String: Set<CommandSlot>] = [:]
 
     private var previewDevices: [DiscoveredEarphone] = []
     /// Tracks recent user-initiated mode changes to prevent stale RX packets from bouncing the UI back.
     private var lastUserModeChangeAt: [String: Date] = [:]
+    private let commandTracker = HardwareCommandTracker()
+    private var commandTimeoutTasks: [String: [CommandSlot: Task<Void, Never>]] = [:]
+    public let commandTimeoutSeconds: TimeInterval
 
     private let bluetoothManager: BluetoothManager
     private let coreAudioService: CoreAudioService
@@ -58,15 +62,25 @@ public final class EarphoneCoordinator {
         bluetoothManager: BluetoothManager = BluetoothManager(),
         coreAudioService: CoreAudioService = CoreAudioService(),
         findMyPlayer: FindMyEarphonePlayer = FindMyEarphonePlayer(),
-        profileStore: CustomProfileStore = CustomProfileStore()
+        profileStore: CustomProfileStore = CustomProfileStore(),
+        commandTimeoutSeconds: TimeInterval = 3.5
     ) {
         self.bluetoothManager = bluetoothManager
         self.coreAudioService = coreAudioService
         self.findMyPlayer = findMyPlayer
         self.profileStore = profileStore
+        self.commandTimeoutSeconds = commandTimeoutSeconds
         self.customProfiles = profileStore.loadProfiles()
 
         wireCallbacks()
+    }
+
+    public func isCommandPending(_ slot: CommandSlot, for deviceID: String) -> Bool {
+        commandTracker.isPending(slot: slot, address: deviceID)
+    }
+
+    public func commandStatus(_ slot: CommandSlot, for deviceID: String) -> HardwareCommandStatus {
+        commandTracker.status(for: slot, address: deviceID)
     }
 
     public func start() {
@@ -80,6 +94,11 @@ public final class EarphoneCoordinator {
         telemetryTimer = nil
         modeSyncTimer?.invalidate()
         modeSyncTimer = nil
+        for tasks in commandTimeoutTasks.values {
+            tasks.values.forEach { $0.cancel() }
+        }
+        commandTimeoutTasks.removeAll()
+        pendingSlotsByDevice.removeAll()
         findMyPlayer.stop()
         bluetoothManager.stop()
         coreAudioService.stopListening()
@@ -107,6 +126,7 @@ public final class EarphoneCoordinator {
                     self.devices[idx].lastSyncedAt = Date()
                 } else if self.devices[idx].connectionState == .connectedProtocolActive {
                     self.devices[idx].connectionState = .connectedAudioOnly
+                    self.clearPendingCommands(for: address)
                 }
             }
         }
@@ -179,7 +199,7 @@ public final class EarphoneCoordinator {
             let driver = EarphoneDriverRegistry.driver(for: dev.profile.protocolFamily)
             let packets = driver.pollListeningModePackets()
             if !packets.isEmpty {
-                bluetoothManager.sendPackets(packets, to: dev.id, supersedePending: false)
+                bluetoothManager.sendPackets(packets, to: dev.id, slot: .generic, supersedePending: false)
             }
         }
     }
@@ -228,7 +248,14 @@ public final class EarphoneCoordinator {
             if var existing = existingByID[raw.address] {
                 let wasDisconnected = !existing.connectionState.isConnected
                 existing.deviceName = raw.name
-                existing.profile = matchedProfile
+                // Preserve live hardware-reported capabilities on uncatalogued devices unless superseded by a verified/custom profile
+                if existing.profile.capabilityConfidence == .reported
+                    && (matchedProfile.capabilityConfidence == .inferred || matchedProfile.capabilityConfidence == .unknown)
+                    && existing.profile.protocolFamily == matchedProfile.protocolFamily {
+                    // Keep live-reported profile
+                } else {
+                    existing.profile = matchedProfile
+                }
                 existing.rssi = raw.rssi
                 existing.audioTelemetry = audioTelemetry
 
@@ -253,6 +280,7 @@ public final class EarphoneCoordinator {
                 } else {
                     existing.connectionState = .disconnected
                     existing.audioTelemetry = nil
+                    clearPendingCommands(for: raw.address)
                 }
 
                 updatedList.append(existing)
@@ -318,12 +346,12 @@ public final class EarphoneCoordinator {
             }
             if dev.connectionState == .connectedProtocolActive {
                 let driver = EarphoneDriverRegistry.driver(for: dev.profile.protocolFamily)
-                bluetoothManager.sendPackets(driver.pollStatePackets(), to: dev.id, supersedePending: false)
+                bluetoothManager.sendPackets(driver.pollStatePackets(), to: dev.id, slot: .generic, supersedePending: false)
             }
         }
     }
 
-    private func applyProtocolEvents(_ events: [EarphoneProtocolEvent], to address: String) {
+    internal func applyProtocolEvents(_ events: [EarphoneProtocolEvent], to address: String) {
         guard let idx = devices.firstIndex(where: { $0.id == address }) else { return }
         devices[idx].lastSyncedAt = Date()
 
@@ -332,35 +360,88 @@ public final class EarphoneCoordinator {
             case .batteryUpdated(let bat):
                 devices[idx].battery = bat
             case .listeningModeUpdated(let mode):
+                if devices[idx].profile.capabilityConfidence == .inferred
+                    || devices[idx].profile.capabilityConfidence == .unknown
+                    || !devices[idx].profile.supportedListeningModes.contains(mode) {
+                    devices[idx].profile = devices[idx].profile.promotingReportedCapability(listeningMode: mode)
+                }
                 if let lastChange = lastUserModeChangeAt[address] {
                     if mode == devices[idx].activeListeningMode {
-                        // Hardware confirmed our requested mode — clear guard so future phone/stem switches apply immediately!
+                        // Hardware confirmed our requested mode — clear guard & pending slot!
                         lastUserModeChangeAt.removeValue(forKey: address)
+                        confirmPendingCommand(slot: .listeningMode, for: address)
                     } else if Date().timeIntervalSince(lastChange) < 0.9 {
                         // Ignore stale in-flight echo of the previous mode right after a user click
                         continue
                     } else {
                         lastUserModeChangeAt.removeValue(forKey: address)
+                        confirmPendingCommand(slot: .listeningMode, for: address)
                     }
+                } else {
+                    confirmPendingCommand(slot: .listeningMode, for: address)
                 }
                 devices[idx].activeListeningMode = mode
             case .ancStrengthUpdated(let strength):
+                if !devices[idx].profile.supportsANCStrength {
+                    devices[idx].profile = devices[idx].profile.promotingReportedCapability(ancStrength: true)
+                }
+                let matchesExpectedStrength = (strength == devices[idx].activeANCStrength)
                 devices[idx].activeANCStrength = strength
+                // Only confirm the shared `.listeningMode` slot if we are in ANC mode and the strength matches (prevents stale mode-switch packets from falsely confirming a mode change!)
+                if devices[idx].activeListeningMode == .noiseCancellation && matchesExpectedStrength {
+                    confirmPendingCommand(slot: .listeningMode, for: address)
+                }
             case .eqPresetUpdated(let code):
+                if devices[idx].profile.eqPresets.isEmpty {
+                    let defaults = EarphoneCatalog.defaultEQPresets(for: devices[idx].profile.protocolFamily)
+                    if !defaults.isEmpty {
+                        devices[idx].profile = devices[idx].profile.promotingReportedCapability(eqPresets: defaults)
+                    }
+                }
                 if let match = devices[idx].profile.eqPresets.first(where: { $0.protocolCode == code }) {
                     devices[idx].activeEQPresetID = match.id
                 }
+                confirmPendingCommand(slot: .eqPreset, for: address)
             case .spatialAudioUpdated(let enabled):
+                if !devices[idx].profile.supportsSpatialAudio {
+                    devices[idx].profile = devices[idx].profile.promotingReportedCapability(spatialAudio: true)
+                }
                 devices[idx].isSpatialAudioEnabled = enabled
+                confirmPendingCommand(slot: .spatialAudio, for: address)
             case .lowLatencyUpdated(let enabled):
+                if !devices[idx].profile.supportsLowLatencyMode {
+                    devices[idx].profile = devices[idx].profile.promotingReportedCapability(lowLatency: true)
+                }
                 devices[idx].isLowLatencyEnabled = enabled
+                confirmPendingCommand(slot: .lowLatency, for: address)
             case .inEarDetectionUpdated(let enabled):
+                if !devices[idx].profile.supportsInEarDetection {
+                    devices[idx].profile = devices[idx].profile.promotingReportedCapability(inEarDetection: true)
+                }
                 devices[idx].isInEarDetectionEnabled = enabled
+                confirmPendingCommand(slot: .inEarDetection, for: address)
             case .wearStatusUpdated(let left, let right):
                 devices[idx].leftBudInEar = left
                 devices[idx].rightBudInEar = right
             case .firmwareUpdated(let fw):
                 devices[idx].firmwareVersion = fw
+            case .commandAcknowledged(let slot, let succeeded, let statusCode):
+                if succeeded {
+                    confirmPendingCommand(slot: slot, for: address)
+                } else {
+                    cancelTimeoutTask(slot: slot, for: address)
+                    let rolledBack = commandTracker.reject(slot: slot, statusCode: statusCode, for: address)
+                    syncPendingSlots(for: address)
+                    if rolledBack {
+                        let statusHex = String(format: "0x%02X", statusCode)
+                        appendLocalLog(
+                            deviceID: address,
+                            direction: .error,
+                            summary: "\(slot.rawValue) rejected by \(devices[idx].deviceName) (status \(statusHex)); reverted state"
+                        )
+                        showBanner("\(devices[idx].deviceName) rejected \(slot.rawValue) (\(statusHex))")
+                    }
+                }
             case .handshakeCompleted, .info:
                 break
             }
@@ -398,30 +479,121 @@ public final class EarphoneCoordinator {
             return
         }
         bluetoothManager.disconnectClassicDevice(address: deviceID)
+        clearPendingCommands(for: deviceID)
         devices[idx].connectionState = .disconnected
         devices[idx].audioTelemetry = nil
     }
 
-    private func dispatchHardwareCommand(
+    // MARK: - Tracked Command Dispatch (Desired vs. Confirmed Hardware State)
+
+    private func confirmPendingCommand(slot: CommandSlot, for address: String) {
+        cancelTimeoutTask(slot: slot, for: address)
+        commandTracker.confirm(slot: slot, for: address)
+        syncPendingSlots(for: address)
+    }
+
+    private func cancelTimeoutTask(slot: CommandSlot, for address: String) {
+        commandTimeoutTasks[address]?.removeValue(forKey: slot)?.cancel()
+    }
+
+    private func clearPendingCommands(for address: String) {
+        commandTimeoutTasks.removeValue(forKey: address)?.values.forEach { $0.cancel() }
+        commandTracker.clear(for: address)
+        pendingSlotsByDevice.removeValue(forKey: address)
+    }
+
+    private func syncPendingSlots(for address: String) {
+        let slots = commandTracker.pendingSlots(for: address)
+        if slots.isEmpty {
+            pendingSlotsByDevice.removeValue(forKey: address)
+        } else {
+            pendingSlotsByDevice[address] = slots
+        }
+    }
+
+    /// Dispatches encoded packets with full ACK/timeout rollback tracking.
+    /// Returns true if transmitted or queued on a connecting transport, false if immediately rejected/rolled back.
+    @discardableResult
+    private func dispatchTrackedHardwareCommand(
         _ packets: [OutgoingProtocolPacket],
+        slot: CommandSlot,
         driver: any EarphoneProtocolDriver,
         for deviceID: String,
-        actionDescription: String
-    ) {
-        guard let idx = devices.firstIndex(where: { $0.id == deviceID }), !packets.isEmpty else { return }
+        actionDescription: String,
+        applyOptimistic: () -> Void,
+        rollback: @escaping () -> Void
+    ) -> Bool {
+        guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return false }
 
-        if devices[idx].connectionState == .connectedProtocolActive {
-            bluetoothManager.sendPackets(packets, to: deviceID, supersedePending: true)
-        } else if devices[idx].connectionState.isConnected {
-            bluetoothManager.attachProtocol(for: deviceID, driver: driver, forceRetry: false)
-            bluetoothManager.sendPackets(packets, to: deviceID, supersedePending: true)
-        } else {
+        // Never mutate state if the protocol driver cannot encode this command
+        guard !packets.isEmpty else {
+            appendLocalLog(
+                deviceID: deviceID,
+                direction: .info,
+                summary: "\(actionDescription) isn't controllable via \(driver.displayName) protocol"
+            )
+            showBanner("\(actionDescription) isn't controllable over Bluetooth for \(devices[idx].deviceName)")
+            return false
+        }
+
+        // Never pretend a hardware command succeeded while disconnected
+        guard devices[idx].connectionState.isConnected else {
             appendLocalLog(
                 deviceID: deviceID,
                 direction: .info,
                 summary: "Connect \(devices[idx].deviceName) to apply \(actionDescription)",
                 hex: packets.first?.data.hexString ?? ""
             )
+            showBanner("Connect \(devices[idx].deviceName) to change \(actionDescription)")
+            return false
+        }
+
+        if devices[idx].connectionState != .connectedProtocolActive {
+            bluetoothManager.attachProtocol(for: deviceID, driver: driver, forceRetry: false)
+        }
+
+        let disposition = bluetoothManager.sendPackets(packets, to: deviceID, slot: slot, supersedePending: true)
+
+        switch disposition {
+        case .noTransportAvailable:
+            appendLocalLog(
+                deviceID: deviceID,
+                direction: .error,
+                summary: "Could not send \(actionDescription) — no RFCOMM or BLE control channel available",
+                hex: packets.first?.data.hexString ?? ""
+            )
+            showBanner("Control channel unavailable for \(devices[idx].deviceName). Try refreshing or reconnecting.")
+            return false
+
+        case .sentImmediately, .queuedForTransport:
+            applyOptimistic()
+            let token = commandTracker.begin(slot: slot, for: deviceID, rollback: rollback)
+            syncPendingSlots(for: deviceID)
+
+            let timeoutDuration: TimeInterval = (disposition == .queuedForTransport)
+                ? max(commandTimeoutSeconds, 6.0)
+                : commandTimeoutSeconds
+
+            cancelTimeoutTask(slot: slot, for: deviceID)
+            let deviceName = devices[idx].deviceName
+            let timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(timeoutDuration))
+                guard !Task.isCancelled, let self else { return }
+                let didTimeout = self.commandTracker.handleTimeout(slot: slot, token: token, for: deviceID)
+                self.syncPendingSlots(for: deviceID)
+                if didTimeout {
+                    self.appendLocalLog(
+                        deviceID: deviceID,
+                        direction: .error,
+                        summary: "No hardware confirmation for \(actionDescription) within \(String(format: "%.1fs", timeoutDuration)); reverted state"
+                    )
+                    self.showBanner("No response from \(deviceName) for \(actionDescription)")
+                }
+            }
+            var devTasks = commandTimeoutTasks[deviceID] ?? [:]
+            devTasks[slot] = timeoutTask
+            commandTimeoutTasks[deviceID] = devTasks
+            return true
         }
     }
 
@@ -430,137 +602,278 @@ public final class EarphoneCoordinator {
         guard devices[idx].profile.supportedListeningModes.contains(mode) else { return }
         guard devices[idx].activeListeningMode != mode else { return }
 
-        devices[idx].activeListeningMode = mode
-        lastUserModeChangeAt[deviceID] = Date()
-
+        let previousMode = devices[idx].activeListeningMode
         let strength = devices[idx].activeANCStrength
         let profile = devices[idx].profile
 
         if devices[idx].isPreviewDevice {
+            devices[idx].activeListeningMode = mode
             appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] Set Noise Control -> \(mode.displayName)")
             return
         }
 
         let driver = EarphoneDriverRegistry.driver(for: profile.protocolFamily)
         let packets = driver.encodeListeningMode(mode, strength: strength)
-        dispatchHardwareCommand(packets, driver: driver, for: deviceID, actionDescription: mode.displayName)
+        dispatchTrackedHardwareCommand(
+            packets,
+            slot: .listeningMode,
+            driver: driver,
+            for: deviceID,
+            actionDescription: mode.displayName,
+            applyOptimistic: {
+                if let i = self.devices.firstIndex(where: { $0.id == deviceID }) {
+                    self.devices[i].activeListeningMode = mode
+                    self.lastUserModeChangeAt[deviceID] = Date()
+                }
+            },
+            rollback: { [weak self] in
+                guard let self, let i = self.devices.firstIndex(where: { $0.id == deviceID }) else { return }
+                self.devices[i].activeListeningMode = previousMode
+                self.lastUserModeChangeAt.removeValue(forKey: deviceID)
+            }
+        )
     }
 
     public func setANCStrength(_ strength: ANCStrength, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
         guard devices[idx].activeANCStrength != strength else { return }
-        devices[idx].activeANCStrength = strength
 
-        if devices[idx].activeListeningMode == .noiseCancellation {
-            lastUserModeChangeAt[deviceID] = Date()
-            if devices[idx].isPreviewDevice {
-                appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] Set ANC Depth -> \(strength.displayName)")
-                return
-            }
-            let driver = EarphoneDriverRegistry.driver(for: devices[idx].profile.protocolFamily)
-            let packets = driver.encodeListeningMode(.noiseCancellation, strength: strength)
-            dispatchHardwareCommand(packets, driver: driver, for: deviceID, actionDescription: "ANC Depth \(strength.displayName)")
+        let previousStrength = devices[idx].activeANCStrength
+
+        if devices[idx].activeListeningMode != .noiseCancellation {
+            devices[idx].activeANCStrength = strength
+            return
         }
+
+        if devices[idx].isPreviewDevice {
+            devices[idx].activeANCStrength = strength
+            appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] Set ANC Depth -> \(strength.displayName)")
+            return
+        }
+
+        let driver = EarphoneDriverRegistry.driver(for: devices[idx].profile.protocolFamily)
+        let packets = driver.encodeListeningMode(.noiseCancellation, strength: strength)
+        dispatchTrackedHardwareCommand(
+            packets,
+            slot: .listeningMode,
+            driver: driver,
+            for: deviceID,
+            actionDescription: "ANC Depth \(strength.displayName)",
+            applyOptimistic: {
+                if let i = self.devices.firstIndex(where: { $0.id == deviceID }) {
+                    self.devices[i].activeANCStrength = strength
+                    self.lastUserModeChangeAt[deviceID] = Date()
+                }
+            },
+            rollback: { [weak self] in
+                guard let self, let i = self.devices.firstIndex(where: { $0.id == deviceID }) else { return }
+                self.devices[i].activeANCStrength = previousStrength
+                self.lastUserModeChangeAt.removeValue(forKey: deviceID)
+            }
+        )
     }
 
     public func setEQPreset(_ preset: EQPreset, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
         guard devices[idx].activeEQPresetID != preset.id else { return }
-        devices[idx].activeEQPresetID = preset.id
+
+        let previousPresetID = devices[idx].activeEQPresetID
 
         if devices[idx].isPreviewDevice {
+            devices[idx].activeEQPresetID = preset.id
             appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] Set EQ Preset -> \(preset.name)")
             return
         }
 
         let driver = EarphoneDriverRegistry.driver(for: devices[idx].profile.protocolFamily)
         let packets = driver.encodeEQPreset(preset)
-        dispatchHardwareCommand(packets, driver: driver, for: deviceID, actionDescription: "EQ \(preset.name)")
+        dispatchTrackedHardwareCommand(
+            packets,
+            slot: .eqPreset,
+            driver: driver,
+            for: deviceID,
+            actionDescription: "EQ \(preset.name)",
+            applyOptimistic: {
+                if let i = self.devices.firstIndex(where: { $0.id == deviceID }) {
+                    self.devices[i].activeEQPresetID = preset.id
+                }
+            },
+            rollback: { [weak self] in
+                guard let self, let i = self.devices.firstIndex(where: { $0.id == deviceID }) else { return }
+                self.devices[i].activeEQPresetID = previousPresetID
+            }
+        )
     }
 
     public func setLowLatency(_ enabled: Bool, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        devices[idx].isLowLatencyEnabled = enabled
+        guard devices[idx].isLowLatencyEnabled != enabled else { return }
+
+        let previous = devices[idx].isLowLatencyEnabled
+        let label = devices[idx].profile.lowLatencyLabel
 
         if devices[idx].isPreviewDevice {
-            appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] \(devices[idx].profile.lowLatencyLabel) -> \(enabled ? "ON" : "OFF")")
+            devices[idx].isLowLatencyEnabled = enabled
+            appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] \(label) -> \(enabled ? "ON" : "OFF")")
             return
         }
 
         let driver = EarphoneDriverRegistry.driver(for: devices[idx].profile.protocolFamily)
         let packets = driver.encodeLowLatency(enabled)
-        dispatchHardwareCommand(packets, driver: driver, for: deviceID, actionDescription: devices[idx].profile.lowLatencyLabel)
+        dispatchTrackedHardwareCommand(
+            packets,
+            slot: .lowLatency,
+            driver: driver,
+            for: deviceID,
+            actionDescription: label,
+            applyOptimistic: {
+                if let i = self.devices.firstIndex(where: { $0.id == deviceID }) {
+                    self.devices[i].isLowLatencyEnabled = enabled
+                }
+            },
+            rollback: { [weak self] in
+                guard let self, let i = self.devices.firstIndex(where: { $0.id == deviceID }) else { return }
+                self.devices[i].isLowLatencyEnabled = previous
+            }
+        )
     }
 
     public func setSpatialAudio(_ enabled: Bool, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        devices[idx].isSpatialAudioEnabled = enabled
+        guard devices[idx].isSpatialAudioEnabled != enabled else { return }
 
+        let previous = devices[idx].isSpatialAudioEnabled
         let label = devices[idx].profile.spatialAudioName ?? "Spatial Audio"
+
         if devices[idx].isPreviewDevice {
+            devices[idx].isSpatialAudioEnabled = enabled
             appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] \(label) -> \(enabled ? "ON" : "OFF")")
             return
         }
 
         let driver = EarphoneDriverRegistry.driver(for: devices[idx].profile.protocolFamily)
         let packets = driver.encodeSpatialAudio(enabled)
-        if packets.isEmpty {
-            appendLocalLog(deviceID: deviceID, direction: .info, summary: "\(label) -> \(enabled ? "ON" : "OFF") (no direct vendor command)")
-        } else {
-            dispatchHardwareCommand(packets, driver: driver, for: deviceID, actionDescription: label)
-        }
+        dispatchTrackedHardwareCommand(
+            packets,
+            slot: .spatialAudio,
+            driver: driver,
+            for: deviceID,
+            actionDescription: label,
+            applyOptimistic: {
+                if let i = self.devices.firstIndex(where: { $0.id == deviceID }) {
+                    self.devices[i].isSpatialAudioEnabled = enabled
+                }
+            },
+            rollback: { [weak self] in
+                guard let self, let i = self.devices.firstIndex(where: { $0.id == deviceID }) else { return }
+                self.devices[i].isSpatialAudioEnabled = previous
+            }
+        )
     }
 
     public func setInEarDetection(_ enabled: Bool, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        devices[idx].isInEarDetectionEnabled = enabled
+        guard devices[idx].isInEarDetectionEnabled != enabled else { return }
+
+        let previous = devices[idx].isInEarDetectionEnabled
 
         if devices[idx].isPreviewDevice {
+            devices[idx].isInEarDetectionEnabled = enabled
             appendLocalLog(deviceID: deviceID, direction: .tx, summary: "[Preview] In-Ear Detection -> \(enabled ? "ON" : "OFF")")
             return
         }
 
         let driver = EarphoneDriverRegistry.driver(for: devices[idx].profile.protocolFamily)
         let packets = driver.encodeInEarDetection(enabled)
-        dispatchHardwareCommand(packets, driver: driver, for: deviceID, actionDescription: "In-Ear Detection")
+        dispatchTrackedHardwareCommand(
+            packets,
+            slot: .inEarDetection,
+            driver: driver,
+            for: deviceID,
+            actionDescription: "In-Ear Detection",
+            applyOptimistic: {
+                if let i = self.devices.firstIndex(where: { $0.id == deviceID }) {
+                    self.devices[i].isInEarDetectionEnabled = enabled
+                }
+            },
+            rollback: { [weak self] in
+                guard let self, let i = self.devices.firstIndex(where: { $0.id == deviceID }) else { return }
+                self.devices[i].isInEarDetectionEnabled = previous
+            }
+        )
     }
 
     public func setWindNoiseReduction(_ enabled: Bool, for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        devices[idx].isWindNoiseReductionEnabled = enabled
+        if devices[idx].isPreviewDevice {
+            devices[idx].isWindNoiseReductionEnabled = enabled
+            return
+        }
+        showBanner("Wind Noise Reduction isn't controllable over Bluetooth for \(devices[idx].deviceName)")
     }
 
-    // MARK: - CoreAudio Volume / Balance / Output Routing
+    // MARK: - CoreAudio Volume / Balance / Output Routing (Verified Against CoreAudio Return Status)
 
     public func setVolume(_ volume: Float, for deviceID: String) {
-        guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        if var audio = devices[idx].audioTelemetry {
-            audio.volume = volume
+        guard let idx = devices.firstIndex(where: { $0.id == deviceID }),
+              var audio = devices[idx].audioTelemetry else { return }
+        let clamped = max(0, min(1, volume))
+
+        if devices[idx].isPreviewDevice || audio.audioDeviceID == 0 {
+            audio.volume = clamped
             devices[idx].audioTelemetry = audio
-            if !devices[idx].isPreviewDevice && audio.audioDeviceID != 0 {
-                coreAudioService.setVolume(volume, for: audio.audioDeviceID)
-            }
+            return
+        }
+
+        if coreAudioService.setVolume(clamped, for: audio.audioDeviceID) {
+            audio.volume = clamped
+            devices[idx].audioTelemetry = audio
+        } else {
+            audio.volume = coreAudioService.getVolume(for: audio.audioDeviceID)
+            devices[idx].audioTelemetry = audio
+            showBanner("Unable to change volume for \(devices[idx].deviceName)")
         }
     }
 
     public func setBalance(_ balance: Float, for deviceID: String) {
-        guard let idx = devices.firstIndex(where: { $0.id == deviceID }) else { return }
-        if var audio = devices[idx].audioTelemetry {
-            audio.balance = balance
+        guard let idx = devices.firstIndex(where: { $0.id == deviceID }),
+              var audio = devices[idx].audioTelemetry else { return }
+        let clamped = max(-1, min(1, balance))
+
+        if devices[idx].isPreviewDevice || audio.audioDeviceID == 0 {
+            audio.balance = clamped
             devices[idx].audioTelemetry = audio
-            if !devices[idx].isPreviewDevice && audio.audioDeviceID != 0 {
-                coreAudioService.setBalance(balance, baseVolume: audio.volume, for: audio.audioDeviceID)
-            }
+            return
+        }
+
+        if coreAudioService.setBalance(clamped, baseVolume: audio.volume, for: audio.audioDeviceID) {
+            audio.balance = clamped
+            devices[idx].audioTelemetry = audio
+        } else {
+            audio.balance = coreAudioService.getBalance(for: audio.audioDeviceID)
+            devices[idx].audioTelemetry = audio
+            showBanner("Unable to adjust stereo balance for \(devices[idx].deviceName)")
         }
     }
 
     public func toggleMute(for deviceID: String) {
         guard let idx = devices.firstIndex(where: { $0.id == deviceID }),
               var audio = devices[idx].audioTelemetry else { return }
-        audio.isMuted.toggle()
-        devices[idx].audioTelemetry = audio
-        if !devices[idx].isPreviewDevice && audio.audioDeviceID != 0 {
-            coreAudioService.setMute(audio.isMuted, for: audio.audioDeviceID)
+        let targetMute = !audio.isMuted
+
+        if devices[idx].isPreviewDevice || audio.audioDeviceID == 0 {
+            audio.isMuted = targetMute
+            devices[idx].audioTelemetry = audio
+            return
+        }
+
+        if coreAudioService.setMute(targetMute, for: audio.audioDeviceID) {
+            audio.isMuted = targetMute
+            devices[idx].audioTelemetry = audio
+        } else {
+            audio.isMuted = coreAudioService.getMute(for: audio.audioDeviceID)
+            devices[idx].audioTelemetry = audio
+            showBanner("Unable to change mute state for \(devices[idx].deviceName)")
         }
     }
 
@@ -570,6 +883,8 @@ public final class EarphoneCoordinator {
         if coreAudioService.setDefaultOutputDevice(audio.audioDeviceID) {
             refreshCoreAudioTelemetry()
             showBanner("\(devices[idx].deviceName) is now your Mac's audio output")
+        } else {
+            showBanner("Unable to switch Mac audio output to \(devices[idx].deviceName)")
         }
     }
 
@@ -699,9 +1014,79 @@ public final class EarphoneCoordinator {
         packetLogsByDevice[deviceID] = []
     }
 
+    /// Generates a structured, privacy-respecting diagnostic report for bug reports and protocol debugging.
+    public func buildDiagnosticReport(for deviceID: String) -> String {
+        let iso = ISO8601DateFormatter()
+        let timestamp = iso.string(from: Date())
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+
+        guard let dev = devices.first(where: { $0.id == deviceID }) else {
+            return "EarDesk Diagnostic Report (\(timestamp))\nDevice \(deviceID) not found.\n"
+        }
+
+        let transportState = bluetoothManager.protocolConnectionState(for: deviceID)
+        let logs = packetLogs(for: deviceID)
+
+        var lines: [String] = [
+            "=== EarDesk Hardware Diagnostic Report ===",
+            "Generated: \(timestamp)",
+            "App Version: \(appVersion)",
+            "macOS: \(osVersion)",
+            "Bluetooth Radio: \(bluetoothStatus.rawValue)",
+            "",
+            "--- Device ---",
+            "Name: \(dev.deviceName)",
+            "Address: \(dev.bluetoothAddress)",
+            "Profile ID: \(dev.profile.id)",
+            "Brand: \(dev.profile.brand.rawValue)",
+            "Capability Confidence: \(dev.profile.capabilityConfidence.rawValue)",
+            "Protocol Family: \(dev.profile.protocolFamily.rawValue)",
+            "Connection State: \(dev.connectionState.rawValue)",
+            "Transport State: \(String(describing: transportState))",
+            "Active Driver: \(dev.activeDriverName)",
+            "Firmware: \(dev.firmwareVersion ?? "Not Reported")",
+            "RSSI: \(dev.signalQualityLabel)",
+            "",
+            "--- Live State ---",
+            "Listening Mode: \(dev.activeListeningMode.displayName) (ANC Depth: \(dev.activeANCStrength.displayName))",
+            "Battery: L=\(dev.battery.left.map { "\($0.percentage)%" } ?? "—") R=\(dev.battery.right.map { "\($0.percentage)%" } ?? "—") Case=\(dev.battery.chargingCase.map { "\($0.percentage)%" } ?? "—") Combined=\(dev.battery.combined.map { "\($0.percentage)%" } ?? "—") (Source: \(dev.battery.source))",
+            "CoreAudio: \(dev.audioTelemetry.map { "\($0.name) | \($0.formattedSampleRate) | Vol \(Int(round($0.volume * 100)))% | Muted \($0.isMuted) | Default \($0.isDefaultOutput)" } ?? "Inactive")",
+            "",
+            "--- Discovered Services (\(dev.discoveredServices.count)) ---"
+        ]
+
+        if dev.discoveredServices.isEmpty {
+            lines.append("(none)")
+        } else {
+            for svc in dev.discoveredServices {
+                let ch = svc.rfcommChannelID.map { " RFCOMM #\($0)" } ?? ""
+                let vendor = svc.isVendorControl ? " [VendorControl]" : ""
+                lines.append("• [\(svc.transport)] \(svc.name) | \(svc.uuid)\(ch)\(vendor)")
+            }
+        }
+
+        lines.append("")
+        lines.append("--- Protocol Packet Log (\(logs.count)) ---")
+        if logs.isEmpty {
+            lines.append("(empty)")
+        } else {
+            for entry in logs {
+                let ts = iso.string(from: entry.timestamp)
+                let hexPart = entry.hexPayload.isEmpty ? "" : " | \(entry.hexPayload)"
+                lines.append("[\(ts)] [\(entry.direction.rawValue)] \(entry.summary)\(hexPart)")
+            }
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     private func appendLocalLog(deviceID: String, direction: ProtocolPacketLogEntry.Direction, summary: String, hex: String = "") {
         var logs = packetLogsByDevice[deviceID] ?? []
         logs.append(ProtocolPacketLogEntry(direction: direction, summary: summary, hexPayload: hex))
+        if logs.count > 200 {
+            logs.removeFirst(logs.count - 200)
+        }
         packetLogsByDevice[deviceID] = logs
     }
 

@@ -16,7 +16,7 @@ struct DeviceSpecsSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(device.deviceName) — Features & Tools")
                         .font(.system(size: 16, weight: .bold))
-                    Text("\(device.profile.brand.rawValue) • \(device.profile.driverSpec)")
+                    Text("\(device.profile.brand.rawValue) • \(device.profile.capabilityConfidence.rawValue) • \(device.profile.driverSpec)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -38,8 +38,8 @@ struct DeviceSpecsSheet: View {
 
                     // Find My Earphones & Stereo Balance
                     AppleSectionCard(
-                        title: "Audio Tools & Locator",
-                        subtitle: "Directional chime and stereo L/R balance",
+                        title: "Audio Tools & Locator Tone",
+                        subtitle: "Local Mac stereo locator tone and L/R balance",
                         systemImage: "bell.and.waves.left.and.right",
                         iconColor: .orange
                     ) {

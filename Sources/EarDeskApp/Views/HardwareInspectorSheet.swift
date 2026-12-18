@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import EarDeskCore
 
 /// Live Bluetooth SDP/GATT service inspector and TX/RX protocol packet console.
@@ -6,6 +7,7 @@ struct HardwareInspectorSheet: View {
     @Bindable var coordinator: EarphoneCoordinator
     let device: DiscoveredEarphone
     @Environment(\.dismiss) private var dismiss
+    @State private var copiedReport = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,6 +21,20 @@ struct HardwareInspectorSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    let report = coordinator.buildDiagnosticReport(for: device.id)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                    copiedReport = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        copiedReport = false
+                    }
+                } label: {
+                    Label(copiedReport ? "Copied Report" : "Copy Diagnostic Report", systemImage: copiedReport ? "checkmark" : "doc.on.doc")
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
@@ -31,10 +47,10 @@ struct HardwareInspectorSheet: View {
                     // Telemetry Summary Grid
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                         InspectorMetric(label: "Active Driver", value: device.activeDriverName)
+                        InspectorMetric(label: "Profile Confidence", value: device.profile.capabilityConfidence.rawValue)
                         InspectorMetric(label: "Transport", value: device.profile.protocolFamily.transportSummary)
                         InspectorMetric(label: "Signal (RSSI)", value: device.signalQualityLabel)
                         InspectorMetric(label: "CoreAudio Rate", value: device.audioTelemetry?.formattedSampleRate ?? "Not Active")
-                        InspectorMetric(label: "Firmware", value: device.firmwareVersion ?? "Not Reported")
                         InspectorMetric(label: "Battery Source", value: device.battery.source)
                     }
 

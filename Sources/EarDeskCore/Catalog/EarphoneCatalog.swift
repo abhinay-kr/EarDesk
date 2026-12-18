@@ -265,7 +265,7 @@ public enum EarphoneCatalog {
             id: "vivo-tws-3-pro",
             brand: .vivo,
             modelName: "vivo TWS 3 / 3 Pro",
-            matchKeywords: ["vivo tws 3", "vivo tws"],
+            matchKeywords: ["vivo tws 3 pro", "vivo tws 3"],
             formFactor: .stemEarbuds,
             protocolFamily: .vivoGAIA,
             supportedListeningModes: [.noiseCancellation, .off, .transparency, .adaptive],
@@ -437,7 +437,7 @@ public enum EarphoneCatalog {
             id: "realme-buds-air",
             brand: .realme,
             modelName: "realme Buds Air 5 / 6 Pro",
-            matchKeywords: ["realme buds air", "realme buds t", "realme buds"],
+            matchKeywords: ["realme buds air", "realme buds t300", "realme buds t310"],
             formFactor: .stemEarbuds,
             protocolFamily: .opoHeyMelody,
             supportedListeningModes: [.noiseCancellation, .off, .transparency, .adaptive],
@@ -693,7 +693,7 @@ public enum EarphoneCatalog {
             id: "samsung-galaxy-buds-2-pro",
             brand: .samsung,
             modelName: "Samsung Galaxy Buds2 / Buds3 Pro",
-            matchKeywords: ["galaxy buds", "buds2 pro", "buds3 pro", "buds fe", "buds live"],
+            matchKeywords: ["galaxy buds2", "galaxy buds 2", "galaxy buds3", "galaxy buds 3", "buds2 pro", "buds3 pro", "buds fe", "buds pro"],
             bluetoothVendorIDs: [0x0075],
             formFactor: .stemlessEarbuds,
             protocolFamily: .samsungBuds,
@@ -807,7 +807,7 @@ public enum EarphoneCatalog {
             id: "sennheiser-momentum-4",
             brand: .sennheiser,
             modelName: "Sennheiser MOMENTUM 4 / True Wireless",
-            matchKeywords: ["momentum", "sennheiser", "accentum"],
+            matchKeywords: ["momentum", "accentum"],
             formFactor: .overEar,
             protocolFamily: .genericBluetooth,
             supportedListeningModes: [.noiseCancellation, .off, .transparency, .adaptive],
@@ -860,7 +860,7 @@ public enum EarphoneCatalog {
             id: "huawei-freebuds-pro-3",
             brand: .huawei,
             modelName: "HUAWEI FreeBuds Pro 3 / 5i",
-            matchKeywords: ["freebuds", "huawei"],
+            matchKeywords: ["freebuds pro 3", "freebuds 5i", "freebuds pro"],
             formFactor: .stemEarbuds,
             protocolFamily: .genericBluetooth,
             supportedListeningModes: [.noiseCancellation, .off, .transparency, .adaptive],
@@ -951,15 +951,14 @@ public enum EarphoneCatalog {
         }
 
         // 3. Brand-family & SDP/GATT protocol UUID detection for unknown models from known brands
+        // Conservative defaults: detect the protocol driver without fabricating unverified hardware capabilities.
         if normalizedUUIDs.contains("00000837-d102-11e1-9b23-00025b00a5a5") ||
             normalizedName.contains("iqoo") || normalizedName.contains("vivo") {
             let brand: EarphoneBrand = normalizedName.contains("iqoo") ? .iqoo : .vivo
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: brand,
-                protocolFamily: .vivoGAIA,
-                eqPresets: iqooDeepXEQ,
-                likelyHasANC: true
+                protocolFamily: .vivoGAIA
             )
         }
 
@@ -969,9 +968,7 @@ public enum EarphoneCatalog {
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: brand,
-                protocolFamily: .opoHeyMelody,
-                eqPresets: onePlusSoundMasterEQ,
-                likelyHasANC: true
+                protocolFamily: .opoHeyMelody
             )
         }
 
@@ -981,9 +978,7 @@ public enum EarphoneCatalog {
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: brand,
-                protocolFamily: .nothingRFCOMM,
-                eqPresets: nothingEQ,
-                likelyHasANC: true
+                protocolFamily: .nothingRFCOMM
             )
         }
 
@@ -992,9 +987,7 @@ public enum EarphoneCatalog {
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: .sony,
-                protocolFamily: .sonyMDR,
-                eqPresets: sonyEQ,
-                likelyHasANC: true
+                protocolFamily: .sonyMDR
             )
         }
 
@@ -1003,9 +996,7 @@ public enum EarphoneCatalog {
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: .samsung,
-                protocolFamily: .samsungBuds,
-                eqPresets: samsungEQ,
-                likelyHasANC: true
+                protocolFamily: .samsungBuds
             )
         }
 
@@ -1014,9 +1005,7 @@ public enum EarphoneCatalog {
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: brand,
-                protocolFamily: .appleAACP,
-                eqPresets: [],
-                likelyHasANC: normalizedName.contains("pro") || normalizedName.contains("max") || normalizedName.contains("anc")
+                protocolFamily: .appleAACP
             )
         }
 
@@ -1024,13 +1013,11 @@ public enum EarphoneCatalog {
             return dynamicGenericProfile(
                 name: deviceName,
                 brand: .soundcore,
-                protocolFamily: .soundcore,
-                eqPresets: soundcoreEQ,
-                likelyHasANC: true
+                protocolFamily: .soundcore
             )
         }
 
-        // 4. Universal Bluetooth Audio fallback (works with ANY earphone on Earth!)
+        // 4. Universal Bluetooth Audio fallback — strictly conservative, never guesses ANC or proprietary features.
         let inferredFormFactor: DeviceFormFactor
         if normalizedName.contains("headphone") || normalizedName.contains("studio") || normalizedName.contains("wh-") || normalizedName.contains("qc") {
             inferredFormFactor = .overEar
@@ -1040,8 +1027,6 @@ public enum EarphoneCatalog {
             inferredFormFactor = .stemEarbuds
         }
 
-        let nameHintsANC = normalizedName.contains("anc") || normalizedName.contains("pro") || normalizedName.contains("nc")
-
         return EarphoneProfile(
             id: "generic-\(normalizedName.replacingOccurrences(of: " ", with: "-"))",
             brand: .generic,
@@ -1050,27 +1035,38 @@ public enum EarphoneCatalog {
             bluetoothVendorIDs: vendorID.map { [$0] } ?? [],
             formFactor: inferredFormFactor,
             protocolFamily: .genericBluetooth,
-            supportedListeningModes: nameHintsANC ? [.noiseCancellation, .off, .transparency] : [.off],
+            supportedListeningModes: [.off],
             supportsANCStrength: false,
-            hasCallNoiseReduction: true,
-            driverSpec: "Standard Bluetooth Audio Device",
+            hasCallNoiseReduction: false,
+            driverSpec: "Standard Bluetooth Audio Device (Unverified)",
             supportedCodecs: ["SBC", "AAC"],
             eqPresets: [],
             supportsSpatialAudio: false,
             supportsLowLatencyMode: false,
             supportsInEarDetection: false,
             supportsDualDeviceMultipoint: false,
-            supportsFindMyEarphones: true,
-            bluetoothVersion: "Bluetooth Audio"
+            supportsFindMyEarphones: false,
+            bluetoothVersion: "Bluetooth Audio",
+            capabilityConfidence: .unknown
         )
+    }
+
+    public static func defaultEQPresets(for protocolFamily: ProtocolFamily) -> [EQPreset] {
+        switch protocolFamily {
+        case .vivoGAIA: return iqooDeepXEQ
+        case .opoHeyMelody: return onePlusSoundMasterEQ
+        case .nothingRFCOMM: return nothingEQ
+        case .sonyMDR: return sonyEQ
+        case .samsungBuds: return samsungEQ
+        case .soundcore: return soundcoreEQ
+        case .appleAACP, .genericBluetooth: return []
+        }
     }
 
     private static func dynamicGenericProfile(
         name: String,
         brand: EarphoneBrand,
-        protocolFamily: ProtocolFamily,
-        eqPresets: [EQPreset],
-        likelyHasANC: Bool
+        protocolFamily: ProtocolFamily
     ) -> EarphoneProfile {
         EarphoneProfile(
             id: "detected-\(brand.rawValue.lowercased())-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))",
@@ -1079,19 +1075,20 @@ public enum EarphoneCatalog {
             matchKeywords: [name.lowercased()],
             formFactor: name.lowercased().contains("wh-") || name.lowercased().contains("headphone") ? .overEar : .stemEarbuds,
             protocolFamily: protocolFamily,
-            supportedListeningModes: likelyHasANC ? [.noiseCancellation, .off, .transparency] : [.off],
-            supportsANCStrength: likelyHasANC,
-            hasCallNoiseReduction: true,
-            driverSpec: "\(brand.rawValue) Acoustic Hardware",
+            supportedListeningModes: [.off],
+            supportsANCStrength: false,
+            hasCallNoiseReduction: false,
+            driverSpec: "\(brand.rawValue) Audio (Unverified Model)",
             supportedCodecs: ["SBC", "AAC"],
-            eqPresets: eqPresets,
+            eqPresets: [],
             supportsSpatialAudio: false,
-            supportsLowLatencyMode: brand == .iqoo || brand == .vivo || brand == .onePlus || brand == .nothing,
+            supportsLowLatencyMode: false,
             lowLatencyLabel: brand == .iqoo ? "Monster Sound Game Mode" : "Low Latency Mode",
-            supportsInEarDetection: true,
-            supportsDualDeviceMultipoint: true,
-            supportsFindMyEarphones: true,
-            bluetoothVersion: "Bluetooth 5.3"
+            supportsInEarDetection: false,
+            supportsDualDeviceMultipoint: false,
+            supportsFindMyEarphones: false,
+            bluetoothVersion: "Bluetooth Audio",
+            capabilityConfidence: .inferred
         )
     }
 }

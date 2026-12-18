@@ -89,9 +89,13 @@ public struct SonyMDRProtocolDriver: EarphoneProtocolDriver {
     public func encodeLowLatency(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
     public func encodeInEarDetection(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
 
+    public func makeStreamDecoder() -> (any ProtocolFrameDecoder)? {
+        SonyMDRFrameDecoder()
+    }
+
     public func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent] {
         let bytes = Array(data)
-        guard bytes.count >= 10, bytes.first == 0x3E, bytes.last == 0x3C else { return [] }
+        guard SonyMDRFrameDecoder.isValidMDRFrame(bytes) else { return [] }
         // Unescape payload after start marker
         var raw: [UInt8] = []
         var i = 1

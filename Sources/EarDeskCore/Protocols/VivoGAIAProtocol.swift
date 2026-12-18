@@ -213,28 +213,51 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
     /// vivo/iQOO TWS does not expose a manual desktop GAIA toggle for Low Latency Game Mode (managed by phone codec/OS).
     public func encodeLowLatency(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
 
+    public func makeStreamDecoder() -> (any ProtocolFrameDecoder)? {
+        GAIAFrameDecoder()
+    }
+
     // MARK: - Incoming Parser (Classic RFCOMM Framed + BLE GATT Bare)
 
     public func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent] {
         let bytes = Array(data)
         guard !bytes.isEmpty else { return [] }
 
-        // Case 1: Classic RFCOMM framed packet(s) starting with 0xFF
+        // Case 1: Classic RFCOMM framed packet(s) starting with 0xFF (supports flags 0x01 checksum & 0x02 ext-len)
         if bytes[0] == Self.preamble {
             var events: [EarphoneProtocolEvent] = []
             var offset = 0
-            while offset + 8 <= bytes.count {
+            while offset + 4 <= bytes.count {
                 guard bytes[offset] == Self.preamble else {
                     offset += 1
                     continue
                 }
-                let payloadLen = Int(bytes[offset + 3])
-                let frameEnd = offset + 8 + payloadLen
+                let flags = bytes[offset + 2]
+                let hasChecksum = (flags & 0x01) != 0
+                let hasExtLen = (flags & 0x02) != 0
+                let headerPrefixLen = hasExtLen ? 5 : 4
+                let minHeader = headerPrefixLen + 4
+                guard offset + minHeader <= bytes.count else { break }
+
+                let payloadLen: Int = hasExtLen
+                    ? ((Int(bytes[offset + 3]) << 8) | Int(bytes[offset + 4]))
+                    : Int(bytes[offset + 3])
+                let frameEnd = offset + minHeader + payloadLen + (hasChecksum ? 1 : 0)
                 guard frameEnd <= bytes.count else { break }
 
-                let vendor = (UInt16(bytes[offset + 4]) << 8) | UInt16(bytes[offset + 5])
-                let command = (UInt16(bytes[offset + 6]) << 8) | UInt16(bytes[offset + 7])
-                let payload = Array(bytes[(offset + 8)..<frameEnd])
+                if hasChecksum {
+                    let expectedXOR = bytes[offset..<(frameEnd - 1)].reduce(UInt8(0), ^)
+                    guard expectedXOR == bytes[frameEnd - 1] else {
+                        offset += 1
+                        continue
+                    }
+                }
+
+                let vendorOffset = offset + headerPrefixLen
+                let vendor = (UInt16(bytes[vendorOffset]) << 8) | UInt16(bytes[vendorOffset + 1])
+                let command = (UInt16(bytes[vendorOffset + 2]) << 8) | UInt16(bytes[vendorOffset + 3])
+                let payloadEnd = hasChecksum ? (frameEnd - 1) : frameEnd
+                let payload = Array(bytes[(offset + minHeader)..<payloadEnd])
                 events.append(contentsOf: decodeCommand(vendor: vendor, command: command, payload: payload))
                 offset = frameEnd
             }
@@ -270,28 +293,48 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
             return parseListeningModePayload(command: command, payload: payload)
 
         case 0x8118, 0x8218, 0x0218:
-            // Response format: `[0x00, eqCode]` (or 1-byte ACK `[0x00]` on 0x8118)
-            if payload.count >= 2 && payload[0] == 0x00 {
+            // Response format: `[status, eqCode]` (or 1-byte ACK `[status]` on 0x8118)
+            if command == 0x8118, let status = payload.first {
+                var result: [EarphoneProtocolEvent] = [
+                    .commandAcknowledged(slot: .eqPreset, succeeded: status == 0x00, statusCode: status)
+                ]
+                if status == 0x00 && payload.count >= 2 {
+                    result.append(.eqPresetUpdated(payload[1]))
+                }
+                return result
+            } else if payload.count >= 2 && payload[0] == 0x00 {
                 return [.eqPresetUpdated(payload[1])]
             } else if payload.count == 1 && command != 0x8118 {
                 return [.eqPresetUpdated(payload[0])]
-            } else if payload.count == 1 {
-                return [.info("DeepX EQ ACK (status 0x\(String(format: "%02X", payload[0])))")]
             }
 
         case 0x8139, 0x8239, 0x0239, 0x813E, 0x823E:
-            // Response format: `[0x00, state, ...]` (e.g. `[0x00, 0x01, 0x01]` = ON, `[0x00, 0x00, 0x01]` = OFF)
-            if payload.count >= 2 && payload[0] == 0x00 {
+            // Response format: `[status, state, ...]` (e.g. `[0x00, 0x01, 0x01]` = ON)
+            if (command == 0x8139 || command == 0x813E), let status = payload.first {
+                var result: [EarphoneProtocolEvent] = [
+                    .commandAcknowledged(slot: .spatialAudio, succeeded: status == 0x00, statusCode: status)
+                ]
+                if status == 0x00 && payload.count >= 2 {
+                    result.append(.spatialAudioUpdated(payload[1] != 0))
+                }
+                return result
+            } else if payload.count >= 2 && payload[0] == 0x00 {
                 return [.spatialAudioUpdated(payload[1] != 0)]
             } else if payload.count == 1 && command != 0x8139 && command != 0x813E {
                 return [.spatialAudioUpdated(payload[0] != 0)]
-            } else if payload.count == 1 {
-                return [.info("3D Spatial Audio ACK (status 0x\(String(format: "%02X", payload[0])))")]
             }
 
         case 0x8103, 0x8203:
             // Note: 0x8203 is multiplexed with notification registration ACK (empty/1-byte [0x00]) vs wear toggle `[0x00, state]`
-            if payload.count >= 2 && payload[0] == 0x00 {
+            if command == 0x8103, let status = payload.first {
+                var result: [EarphoneProtocolEvent] = [
+                    .commandAcknowledged(slot: .inEarDetection, succeeded: status == 0x00, statusCode: status)
+                ]
+                if status == 0x00 && payload.count >= 2 {
+                    result.append(.inEarDetectionUpdated(payload[1] != 0))
+                }
+                return result
+            } else if payload.count >= 2 && payload[0] == 0x00 {
                 return [.inEarDetectionUpdated(payload[1] != 0)]
             } else if payload.count == 1 {
                 return [.info("Wear Detection / Reg ACK (0x\(String(format: "%02X", payload[0])))")]
@@ -326,12 +369,17 @@ public struct VivoGAIAProtocolDriver: EarphoneProtocolDriver {
         // 1-byte `0x8130` is purely a GAIA Status ACK (`0x00 = OK`), NOT a listening mode!
         if payload.count == 1 {
             if command == 0x8130 {
-                return [.info("vivo ANC command ACK (status 0x\(String(format: "%02X", payload[0])))")]
+                return [.commandAcknowledged(slot: .listeningMode, succeeded: payload[0] == 0x00, statusCode: payload[0])]
             }
             if let mode = Self.decodeModeByte(payload[0]) {
                 return [.listeningModeUpdated(mode)]
             }
             return []
+        }
+
+        // For 0x8130 with non-zero status byte, emit failed ACK instead of misinterpreting error byte as mode
+        if command == 0x8130 && payload[0] != 0x00 {
+            return [.commandAcknowledged(slot: .listeningMode, succeeded: false, statusCode: payload[0])]
         }
 
         var modeByte: UInt8?

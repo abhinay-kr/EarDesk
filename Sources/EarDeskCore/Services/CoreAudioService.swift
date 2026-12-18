@@ -6,6 +6,12 @@ import AudioToolbox
 public final class CoreAudioService {
     public var onAudioDevicesChanged: (() -> Void)?
     private var isListening = false
+    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var devicesListenerAddress: AudioObjectPropertyAddress?
+    private var defaultOutputListenerAddress: AudioObjectPropertyAddress?
+
+    /// True while CoreAudio property listener blocks are actively registered with HAL.
+    public var isListeningForChanges: Bool { isListening }
 
     public init() {}
 
@@ -15,7 +21,6 @@ public final class CoreAudioService {
 
     public func startListening() {
         guard !isListening else { return }
-        isListening = true
 
         var devicesAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
@@ -35,11 +40,50 @@ public final class CoreAudioService {
             }
         }
 
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devicesAddress, DispatchQueue.main, block)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutAddress, DispatchQueue.main, block)
+        let devicesStatus = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &devicesAddress,
+            DispatchQueue.main,
+            block
+        )
+        let defaultOutStatus = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &defaultOutAddress,
+            DispatchQueue.main,
+            block
+        )
+
+        guard devicesStatus == noErr || defaultOutStatus == noErr else { return }
+
+        listenerBlock = block
+        devicesListenerAddress = devicesStatus == noErr ? devicesAddress : nil
+        defaultOutputListenerAddress = defaultOutStatus == noErr ? defaultOutAddress : nil
+        isListening = true
     }
 
     public func stopListening() {
+        guard isListening else { return }
+        if let block = listenerBlock {
+            if var addr = devicesListenerAddress {
+                AudioObjectRemovePropertyListenerBlock(
+                    AudioObjectID(kAudioObjectSystemObject),
+                    &addr,
+                    DispatchQueue.main,
+                    block
+                )
+            }
+            if var addr = defaultOutputListenerAddress {
+                AudioObjectRemovePropertyListenerBlock(
+                    AudioObjectID(kAudioObjectSystemObject),
+                    &addr,
+                    DispatchQueue.main,
+                    block
+                )
+            }
+        }
+        listenerBlock = nil
+        devicesListenerAddress = nil
+        defaultOutputListenerAddress = nil
         isListening = false
     }
 

@@ -111,12 +111,23 @@ public struct NothingProtocolDriver: EarphoneProtocolDriver {
         ]
     }
 
+    public func makeStreamDecoder() -> (any ProtocolFrameDecoder)? {
+        NothingFrameDecoder()
+    }
+
     public func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent] {
         let bytes = Array(data)
         guard bytes.count >= 10, bytes[0] == 0x55, bytes[1] == 0x60 else { return [] }
         let cmd = UInt16(bytes[3]) | (UInt16(bytes[4]) << 8)
         let len = Int(bytes[5])
-        guard 8 + len <= bytes.count else { return [] }
+        let totalLen = 8 + len + 2
+        guard totalLen <= bytes.count else { return [] }
+
+        // Verify CRC16-Modbus before accepting frame
+        let body = Array(bytes[0..<(totalLen - 2)])
+        let receivedCRC = UInt16(bytes[totalLen - 2]) | (UInt16(bytes[totalLen - 1]) << 8)
+        guard receivedCRC == Self.crc16Modbus(body) else { return [] }
+
         let payload = Array(bytes[8..<(8 + len)])
 
         if cmd == 0xC007 || cmd == 0xE001 {

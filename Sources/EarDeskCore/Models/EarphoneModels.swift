@@ -191,7 +191,40 @@ public struct EQPreset: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Feature Capability Matrix
+// MARK: - Feature Capability Matrix & Provenance
+
+public enum CapabilityConfidence: String, Codable, Hashable, Sendable {
+    case verified = "Verified Profile"
+    case reported = "Reported by Hardware"
+    case inferred = "Brand Detected"
+    case custom = "Custom Profile"
+    case unknown = "Unverified Model"
+
+    public var shortLabel: String {
+        switch self {
+        case .verified: return "Verified"
+        case .reported: return "Live Reported"
+        case .inferred: return "Inferred"
+        case .custom: return "Custom"
+        case .unknown: return "Unverified"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .verified:
+            return "Matched to a known earphone model in EarDesk's catalog."
+        case .reported:
+            return "Capabilities confirmed from live responses sent by your earphones."
+        case .inferred:
+            return "Brand protocol detected, but exact model specs are unverified. Unconfirmed hardware features remain off until reported by the device or customized."
+        case .custom:
+            return "Capabilities customized manually by you."
+        case .unknown:
+            return "Standard Bluetooth audio fallback. Customize this profile or connect a supported vendor protocol to unlock extra features."
+        }
+    }
+}
 
 public enum FeatureStatus: String, Codable, Sendable {
     case liveControllable = "Live Control"
@@ -295,6 +328,7 @@ public struct EarphoneProfile: Identifiable, Codable, Hashable, Sendable {
     public let batteryHoursTotal: String?
     public let defaultGestures: [TouchGestureSpec]
     public let isCustomProfile: Bool
+    public let capabilityConfidence: CapabilityConfidence
 
     public init(
         id: String,
@@ -325,7 +359,8 @@ public struct EarphoneProfile: Identifiable, Codable, Hashable, Sendable {
         batteryHoursBuds: String? = nil,
         batteryHoursTotal: String? = nil,
         defaultGestures: [TouchGestureSpec] = [],
-        isCustomProfile: Bool = false
+        isCustomProfile: Bool = false,
+        capabilityConfidence: CapabilityConfidence? = nil
     ) {
         self.id = id
         self.brand = brand
@@ -356,6 +391,111 @@ public struct EarphoneProfile: Identifiable, Codable, Hashable, Sendable {
         self.batteryHoursTotal = batteryHoursTotal
         self.defaultGestures = defaultGestures
         self.isCustomProfile = isCustomProfile
+        self.capabilityConfidence = capabilityConfidence ?? (isCustomProfile ? .custom : .verified)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, brand, modelName, matchKeywords, bluetoothVendorIDs, formFactor, protocolFamily
+        case supportedListeningModes, supportsANCStrength, ancDepthDB, hasCallNoiseReduction
+        case driverSpec, supportedCodecs, eqPresets, supportsSpatialAudio, spatialAudioName
+        case supportsLowLatencyMode, lowLatencyMS, lowLatencyLabel, supportsInEarDetection
+        case supportsDualDeviceMultipoint, supportsFindMyEarphones, supportsWindNoiseReduction
+        case bluetoothVersion, waterResistanceRating, batteryHoursBuds, batteryHoursTotal
+        case defaultGestures, isCustomProfile, capabilityConfidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        brand = try c.decode(EarphoneBrand.self, forKey: .brand)
+        modelName = try c.decode(String.self, forKey: .modelName)
+        matchKeywords = try c.decode([String].self, forKey: .matchKeywords)
+        bluetoothVendorIDs = try c.decodeIfPresent([UInt16].self, forKey: .bluetoothVendorIDs) ?? []
+        formFactor = try c.decode(DeviceFormFactor.self, forKey: .formFactor)
+        protocolFamily = try c.decode(ProtocolFamily.self, forKey: .protocolFamily)
+        supportedListeningModes = try c.decode([ListeningMode].self, forKey: .supportedListeningModes)
+        supportsANCStrength = try c.decode(Bool.self, forKey: .supportsANCStrength)
+        ancDepthDB = try c.decodeIfPresent(Int.self, forKey: .ancDepthDB)
+        hasCallNoiseReduction = try c.decode(Bool.self, forKey: .hasCallNoiseReduction)
+        driverSpec = try c.decode(String.self, forKey: .driverSpec)
+        supportedCodecs = try c.decode([String].self, forKey: .supportedCodecs)
+        eqPresets = try c.decode([EQPreset].self, forKey: .eqPresets)
+        supportsSpatialAudio = try c.decode(Bool.self, forKey: .supportsSpatialAudio)
+        spatialAudioName = try c.decodeIfPresent(String.self, forKey: .spatialAudioName)
+        supportsLowLatencyMode = try c.decode(Bool.self, forKey: .supportsLowLatencyMode)
+        lowLatencyMS = try c.decodeIfPresent(Int.self, forKey: .lowLatencyMS)
+        lowLatencyLabel = try c.decode(String.self, forKey: .lowLatencyLabel)
+        supportsInEarDetection = try c.decode(Bool.self, forKey: .supportsInEarDetection)
+        supportsDualDeviceMultipoint = try c.decode(Bool.self, forKey: .supportsDualDeviceMultipoint)
+        supportsFindMyEarphones = try c.decode(Bool.self, forKey: .supportsFindMyEarphones)
+        supportsWindNoiseReduction = try c.decode(Bool.self, forKey: .supportsWindNoiseReduction)
+        bluetoothVersion = try c.decode(String.self, forKey: .bluetoothVersion)
+        waterResistanceRating = try c.decodeIfPresent(String.self, forKey: .waterResistanceRating)
+        batteryHoursBuds = try c.decodeIfPresent(String.self, forKey: .batteryHoursBuds)
+        batteryHoursTotal = try c.decodeIfPresent(String.self, forKey: .batteryHoursTotal)
+        defaultGestures = try c.decodeIfPresent([TouchGestureSpec].self, forKey: .defaultGestures) ?? []
+        isCustomProfile = try c.decodeIfPresent(Bool.self, forKey: .isCustomProfile) ?? false
+        capabilityConfidence = try c.decodeIfPresent(CapabilityConfidence.self, forKey: .capabilityConfidence)
+            ?? (isCustomProfile ? .custom : .verified)
+    }
+
+    /// Promotes an unverified/inferred profile when live hardware telemetry confirms a capability.
+    public func promotingReportedCapability(
+        listeningMode: ListeningMode? = nil,
+        ancStrength: Bool = false,
+        eqPresets reportedEQ: [EQPreset]? = nil,
+        spatialAudio: Bool = false,
+        inEarDetection: Bool = false,
+        lowLatency: Bool = false
+    ) -> EarphoneProfile {
+        var modes = supportedListeningModes
+        if let listeningMode {
+            if listeningMode != .off {
+                for standard: ListeningMode in [.noiseCancellation, .off, .transparency] where !modes.contains(standard) {
+                    modes.append(standard)
+                }
+            }
+            if !modes.contains(listeningMode) {
+                modes.append(listeningMode)
+            }
+        }
+        let nextEQ = (eqPresets.isEmpty && !(reportedEQ?.isEmpty ?? true)) ? (reportedEQ ?? eqPresets) : eqPresets
+        let nextConfidence: CapabilityConfidence = (capabilityConfidence == .inferred || capabilityConfidence == .unknown)
+            ? .reported
+            : capabilityConfidence
+
+        return EarphoneProfile(
+            id: id,
+            brand: brand,
+            modelName: modelName,
+            matchKeywords: matchKeywords,
+            bluetoothVendorIDs: bluetoothVendorIDs,
+            formFactor: formFactor,
+            protocolFamily: protocolFamily,
+            supportedListeningModes: modes,
+            supportsANCStrength: supportsANCStrength || ancStrength,
+            ancDepthDB: ancDepthDB,
+            hasCallNoiseReduction: hasCallNoiseReduction,
+            driverSpec: driverSpec,
+            supportedCodecs: supportedCodecs,
+            eqPresets: nextEQ,
+            supportsSpatialAudio: supportsSpatialAudio || spatialAudio,
+            spatialAudioName: spatialAudioName ?? (spatialAudio ? "Spatial Audio" : nil),
+            supportsLowLatencyMode: supportsLowLatencyMode || lowLatency,
+            lowLatencyMS: lowLatencyMS,
+            lowLatencyLabel: lowLatencyLabel,
+            supportsInEarDetection: supportsInEarDetection || inEarDetection,
+            supportsDualDeviceMultipoint: supportsDualDeviceMultipoint,
+            supportsFindMyEarphones: supportsFindMyEarphones,
+            supportsWindNoiseReduction: supportsWindNoiseReduction,
+            bluetoothVersion: bluetoothVersion,
+            waterResistanceRating: waterResistanceRating,
+            batteryHoursBuds: batteryHoursBuds,
+            batteryHoursTotal: batteryHoursTotal,
+            defaultGestures: defaultGestures,
+            isCustomProfile: isCustomProfile,
+            capabilityConfidence: nextConfidence
+        )
     }
 
     public var supportsANC: Bool {
@@ -493,8 +633,10 @@ public struct EarphoneProfile: Identifiable, Codable, Hashable, Sendable {
 
         items.append(FeatureCapabilityItem(
             id: "find_my",
-            title: "Find My Earphones",
-            detail: "Plays a directional high-visibility tone to Left or Right bud",
+            title: "Locator Tone (Mac Audio)",
+            detail: supportsFindMyEarphones
+                ? "Plays a stereo L/R chime through Mac's active output while earphones are connected"
+                : "Requires active Mac audio routing; not a remote Find My ping",
             symbol: "bell.and.waves.left.and.right",
             category: .smartFeatures,
             status: supportsFindMyEarphones ? .macOSSystem : .unsupported

@@ -1,6 +1,16 @@
 import Foundation
 
-// MARK: - Protocol Events & Driver Contract
+// MARK: - Command Slots & Protocol Events
+
+/// Logical control slots used for command coalescing, acknowledgement tracking, and timeouts.
+public enum CommandSlot: String, CaseIterable, Hashable, Sendable {
+    case listeningMode
+    case eqPreset
+    case spatialAudio
+    case lowLatency
+    case inEarDetection
+    case generic
+}
 
 public enum EarphoneProtocolEvent: Sendable, Equatable {
     case batteryUpdated(EarphoneBatteryState)
@@ -12,6 +22,7 @@ public enum EarphoneProtocolEvent: Sendable, Equatable {
     case inEarDetectionUpdated(Bool)
     case wearStatusUpdated(leftInEar: Bool, rightInEar: Bool)
     case firmwareUpdated(String)
+    case commandAcknowledged(slot: CommandSlot, succeeded: Bool, statusCode: UInt8)
     case handshakeCompleted
     case info(String)
 }
@@ -76,13 +87,18 @@ public protocol EarphoneProtocolDriver: Sendable {
     /// Whether this protocol driver exposes a direct Bluetooth toggle for Low Latency / Game Mode.
     var supportsDirectLowLatencyControl: Bool { get }
 
-    /// Parse incoming raw bytes from RFCOMM or BLE GATT notifications into structured events.
+    /// Creates a stateful streaming frame decoder for byte-stream transports (Classic RFCOMM).
+    /// Return `nil` if the driver does not use a framed byte stream.
+    func makeStreamDecoder() -> (any ProtocolFrameDecoder)?
+
+    /// Parse incoming raw bytes from RFCOMM (single complete frame) or BLE GATT notifications into structured events.
     func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent]
 }
 
 public extension EarphoneProtocolDriver {
     func pollListeningModePackets() -> [OutgoingProtocolPacket] { [] }
     func encodeSpatialAudio(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
+    func makeStreamDecoder() -> (any ProtocolFrameDecoder)? { nil }
     var supportsDirectLowLatencyControl: Bool { !encodeLowLatency(true).isEmpty }
 }
 

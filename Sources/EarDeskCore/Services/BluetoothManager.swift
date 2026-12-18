@@ -41,10 +41,11 @@ public struct RawPairedBluetoothDevice: Sendable {
 /// Manages Bluetooth Classic (IOBluetooth paired devices, SDP inspection, RFCOMM channels)
 /// and Bluetooth Low Energy (CoreBluetooth GATT scanning, battery service, OPOv1/GAIA characteristics).
 ///
-/// Designed for zero main-thread hitching:
-/// - Paired device enumeration & SDP queries never trigger recursive refresh loops.
-/// - Rapid mode switches cancel stale queued packets so only the latest command is sent.
-/// - Protocol attach attempts are debounced per device address.
+/// Concurrency & Reliability Guarantees:
+/// - All mutable state dictionaries are owned and mutated exclusively on the main queue.
+/// - Blocking `IOBluetooth` calls run on `btBackgroundQueue` and return pure value snapshots to main.
+/// - RFCOMM byte streams are reassembled through per-device `ProtocolFrameDecoder` instances (handles fragmentation & CRC/checksum validation).
+/// - Pending commands are stored in a transport-independent `ProtocolCommandQueue` and flush on whichever transport (RFCOMM or BLE GATT) becomes ready first.
 public final class BluetoothManager: NSObject {
 
     // Callbacks delivered on main queue
@@ -58,23 +59,28 @@ public final class BluetoothManager: NSObject {
     private var centralManager: CBCentralManager?
     private var connectNotification: IOBluetoothUserNotification?
 
-    // Active RFCOMM sessions keyed by normalized MAC address
+    // Main-queue owned session state keyed by normalized MAC address
+    private var connectionStates: [String: ProtocolConnectionState] = [:]
     private var rfcommChannels: [String: IOBluetoothRFCOMMChannel] = [:]
-    private var rfcommDevices: [String: IOBluetoothDevice] = [:] // strong retain while channel is opening/open
+    private var rfcommDevices: [String: IOBluetoothDevice] = [:]
     private var openingRFCOMM: Set<String> = []
+    private var connectingBLE: Set<String> = []
     private var lastAttachAttempt: [String: Date] = [:]
     private var activeDrivers: [String: any EarphoneProtocolDriver] = [:]
+    private var receiveDecoders: [String: any ProtocolFrameDecoder] = [:]
 
-    // Pending packet cancellation & coalescing per device
+    // Transport-independent pending command queue + multi-packet dispatch work items
+    private let commandQueue = ProtocolCommandQueue(defaultTTL: 8.0)
     private var scheduledWorkItems: [String: [DispatchWorkItem]] = [:]
-    private var queuedUntilOpen: [String: [OutgoingProtocolPacket]] = [:]
+    private var bleScanStopWorkItem: DispatchWorkItem?
 
-    // Active BLE GATT sessions keyed by normalized MAC address
+    // Active BLE GATT sessions (main-queue owned)
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
     private var peripheralToAddress: [UUID: String] = [:]
     private var bleWriteCharacteristics: [String: (peripheral: CBPeripheral, characteristic: CBCharacteristic)] = [:]
     private var knownDevicesByAddress: [String: RawPairedBluetoothDevice] = [:]
 
+    // Background serial queue strictly for blocking IOBluetooth queries/connect calls
     private let btBackgroundQueue = DispatchQueue(label: "com.eardesk.bluetooth.io", qos: .userInitiated)
 
     public private(set) var radioStatus: BluetoothRadioStatus = .unknown
@@ -86,6 +92,12 @@ public final class BluetoothManager: NSObject {
         CBUUID(string: "FE2C"),                                  // Google Fast Pair
         CBUUID(string: "180F"),                                  // Battery Service
         CBUUID(string: "180A")                                   // Device Info Service
+    ]
+
+    private let vendorBLEUUIDStrings: Set<String> = [
+        "0000079a-d102-11e1-9b23-00025b00a5a5",
+        "00000837-d102-11e1-9b23-00025b00a5a5",
+        "00001100-d102-11e1-9b23-00025b00a5a5"
     ]
 
     public override init() {
@@ -103,6 +115,8 @@ public final class BluetoothManager: NSObject {
                 queue: .main,
                 options: [CBCentralManagerOptionShowPowerAlertKey: false]
             )
+        } else {
+            centralManager?.delegate = self
         }
 
         if connectNotification == nil {
@@ -118,12 +132,24 @@ public final class BluetoothManager: NSObject {
     public func stop() {
         connectNotification?.unregister()
         connectNotification = nil
+
+        bleScanStopWorkItem?.cancel()
+        bleScanStopWorkItem = nil
         centralManager?.stopScan()
+        for peripheral in discoveredPeripherals.values {
+            peripheral.delegate = nil
+            if peripheral.state == .connected || peripheral.state == .connecting {
+                centralManager?.cancelPeripheralConnection(peripheral)
+            }
+        }
+        centralManager?.delegate = nil
+
         for items in scheduledWorkItems.values {
             items.forEach { $0.cancel() }
         }
         scheduledWorkItems.removeAll()
-        queuedUntilOpen.removeAll()
+        commandQueue.clearAll()
+
         for (_, channel) in rfcommChannels {
             channel.setDelegate(nil)
             channel.close()
@@ -131,10 +157,27 @@ public final class BluetoothManager: NSObject {
         rfcommChannels.removeAll()
         rfcommDevices.removeAll()
         openingRFCOMM.removeAll()
+        connectingBLE.removeAll()
+        lastAttachAttempt.removeAll()
+
+        for decoder in receiveDecoders.values {
+            decoder.reset()
+        }
+        receiveDecoders.removeAll()
+        activeDrivers.removeAll()
+
         bleWriteCharacteristics.removeAll()
+        discoveredPeripherals.removeAll()
+        peripheralToAddress.removeAll()
+        knownDevicesByAddress.removeAll()
+        connectionStates.removeAll()
     }
 
-    // MARK: - Paired Device Discovery (Off Main Thread)
+    public func protocolConnectionState(for address: String) -> ProtocolConnectionState {
+        connectionStates[address] ?? .disconnected
+    }
+
+    // MARK: - Paired Device Discovery (Off Main Thread -> Pure Snapshot to Main)
 
     public func refreshPairedDevices() {
         btBackgroundQueue.async { [weak self] in
@@ -163,8 +206,7 @@ public final class BluetoothManager: NSObject {
                     connectedObjRefs.append(btDevice)
                 }
 
-                // macOS IOBluetooth can return duplicate paired entries for the same MAC (e.g., Classic + BLE cache).
-                // Deduplicate safely by normalized MAC, preferring connected status and merging SDP services.
+                // Deduplicate safely by normalized MAC (macOS IOBluetooth may return Classic + BLE cache duplicates)
                 if let existing = audioDevicesByAddress[normalizedAddress] {
                     var mergedServices = existing.services
                     for svc in services where !mergedServices.contains(where: { $0.id == svc.id }) {
@@ -218,9 +260,23 @@ public final class BluetoothManager: NSObject {
             withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
-            self?.centralManager?.stopScan()
+        bleScanStopWorkItem?.cancel()
+        let stopItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.centralManager?.stopScan()
+            self.bleScanStopWorkItem = nil
+            // Finalize any still-connecting addresses that have neither RFCOMM nor BLE in progress
+            for (address, state) in self.connectionStates where state.isConnecting {
+                if !self.isProtocolChannelOpen(for: address)
+                    && !self.openingRFCOMM.contains(address)
+                    && !self.connectingBLE.contains(address) {
+                    self.connectionStates[address] = .failed("No RFCOMM or BLE vendor control channel found")
+                    self.commandQueue.pruneExpired(for: address)
+                }
+            }
         }
+        bleScanStopWorkItem = stopItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: stopItem)
     }
 
     // MARK: - Classic Connect / Disconnect
@@ -259,48 +315,71 @@ public final class BluetoothManager: NSObject {
         }
     }
 
-    // MARK: - Protocol Session Management (Debounced, Non-Blocking)
+    // MARK: - Transport-Independent Protocol Session Management
 
     public func attachProtocol(for address: String, driver: any EarphoneProtocolDriver, forceRetry: Bool = false) {
         activeDrivers[address] = driver
+        if receiveDecoders[address] == nil, let decoder = driver.makeStreamDecoder() {
+            receiveDecoders[address] = decoder
+        }
 
-        // Already open?
+        // Already ready on RFCOMM or BLE?
         if rfcommChannels[address]?.isOpen() == true {
-            onProtocolChannelChanged?(address, true, "Bluetooth Classic RFCOMM")
+            let desc = "RFCOMM #\(rfcommChannels[address]!.getID())"
+            connectionStates[address] = .ready(.classicRFCOMM, detail: desc)
+            onProtocolChannelChanged?(address, true, desc)
+            flushPendingCommands(for: address, afterHandshakeDelay: 0.0)
             return
         }
         if bleWriteCharacteristics[address] != nil {
-            onProtocolChannelChanged?(address, true, "Bluetooth Low Energy GATT")
+            connectionStates[address] = .ready(.bleGATT, detail: "BLE GATT")
+            onProtocolChannelChanged?(address, true, "BLE GATT")
+            flushPendingCommands(for: address, afterHandshakeDelay: 0.0)
             return
         }
-        // Already connecting or recently tried? Avoid hammering SDP/RFCOMM!
-        if openingRFCOMM.contains(address) {
+
+        // Already connecting or within retry cooldown?
+        if openingRFCOMM.contains(address) || connectingBLE.contains(address) {
             return
         }
         if !forceRetry, let last = lastAttachAttempt[address], Date().timeIntervalSince(last) < 20.0 {
             return
         }
         lastAttachAttempt[address] = Date()
+        connectionStates[address] = .connecting
 
-        // Try Classic RFCOMM channel if driver uses RFCOMM UUIDs
+        var initiatedAnyTransport = false
+
+        // 1. Classic RFCOMM transport
         if !driver.rfcommServiceUUIDs.isEmpty {
+            initiatedAnyTransport = true
             openRFCOMMIfAvailable(address: address, driver: driver)
         }
 
-        // Also check BLE GATT control services (OnePlus OPOv1, vivo BLE GAIA, Battery Service)
+        // 2. BLE GATT transport (concurrently checked so RFCOMM failure seamlessly falls back to BLE)
         if centralManager?.state == .poweredOn {
             queryConnectedBLEPeripherals()
             if !driver.bleServiceUUIDs.isEmpty {
+                initiatedAnyTransport = true
                 scanBLEBriefly()
             }
+        }
+
+        if !initiatedAnyTransport {
+            connectionStates[address] = .disconnected
         }
     }
 
     public func closeProtocolChannel(for address: String) {
         cancelScheduledPackets(for: address)
-        queuedUntilOpen.removeValue(forKey: address)
+        commandQueue.clear(for: address)
         openingRFCOMM.remove(address)
+        connectingBLE.remove(address)
         lastAttachAttempt.removeValue(forKey: address)
+        connectionStates[address] = .disconnected
+
+        receiveDecoders[address]?.reset()
+        receiveDecoders.removeValue(forKey: address)
 
         if let channel = rfcommChannels.removeValue(forKey: address) {
             channel.setDelegate(nil)
@@ -309,7 +388,10 @@ public final class BluetoothManager: NSObject {
         rfcommDevices.removeValue(forKey: address)
 
         if let ble = bleWriteCharacteristics.removeValue(forKey: address) {
+            ble.peripheral.delegate = nil
             centralManager?.cancelPeripheralConnection(ble.peripheral)
+            discoveredPeripherals.removeValue(forKey: ble.peripheral.identifier)
+            peripheralToAddress.removeValue(forKey: ble.peripheral.identifier)
         }
         onProtocolChannelChanged?(address, false, "Audio Only")
     }
@@ -318,29 +400,70 @@ public final class BluetoothManager: NSObject {
         rfcommChannels[address]?.isOpen() == true || bleWriteCharacteristics[address] != nil
     }
 
-    /// Sends packets to the device. Setting `supersedePending: true` cancels any previously queued
-    /// commands for that device so rapid mode switching never sends stale commands out of order.
-    public func sendPackets(_ packets: [OutgoingProtocolPacket], to address: String, supersedePending: Bool = true) {
+    /// Sends or queues protocol packets in a transport-independent manner.
+    /// - If RFCOMM or BLE GATT is open, transmits immediately and returns `.sentImmediately`.
+    /// - If a transport is connecting (RFCOMM opening or BLE scanning/connecting), coalesces into `commandQueue` by `slot`
+    ///   so whichever transport becomes ready first flushes the latest command cleanly, returning `.queuedForTransport`.
+    /// - If no channel is open or connecting, logs and returns `.noTransportAvailable`.
+    @discardableResult
+    public func sendPackets(
+        _ packets: [OutgoingProtocolPacket],
+        to address: String,
+        slot: CommandSlot = .generic,
+        supersedePending: Bool = true
+    ) -> PacketSendDisposition {
+        guard !packets.isEmpty else { return .noTransportAvailable }
+
+        if isProtocolChannelOpen(for: address) {
+            if supersedePending {
+                cancelScheduledPackets(for: address)
+            }
+            dispatchScheduledPackets(packets, to: address)
+            return .sentImmediately
+        }
+
+        let isConnecting = openingRFCOMM.contains(address)
+            || connectingBLE.contains(address)
+            || (centralManager?.isScanning == true)
+            || (connectionStates[address]?.isConnecting == true)
+
+        if isConnecting {
+            commandQueue.enqueue(packets: packets, slot: slot, for: address)
+            log(address: address, direction: .info, summary: "Queued \(slot.rawValue) command while transport connects (\(packets.first?.description ?? ""))")
+            return .queuedForTransport
+        }
+
+        log(address: address, direction: .info, summary: "No active vendor control channel: \(packets.first?.description ?? slot.rawValue)", hex: packets.first?.data.hexString ?? "")
+        return .noTransportAvailable
+    }
+
+    private func flushPendingCommands(for address: String, afterHandshakeDelay: TimeInterval) {
+        let entries = commandQueue.drainValid(for: address)
+        guard !entries.isEmpty else { return }
+
+        let allPackets = entries.flatMap(\.packets)
+        if afterHandshakeDelay <= 0 {
+            dispatchScheduledPackets(allPackets, to: address)
+        } else {
+            let work = DispatchWorkItem { [weak self] in
+                self?.dispatchScheduledPackets(allPackets, to: address)
+            }
+            var items = scheduledWorkItems[address] ?? []
+            items.append(work)
+            scheduledWorkItems[address] = items
+            DispatchQueue.main.asyncAfter(deadline: .now() + afterHandshakeDelay, execute: work)
+        }
+    }
+
+    private func dispatchScheduledPackets(_ packets: [OutgoingProtocolPacket], to address: String) {
         guard !packets.isEmpty else { return }
-
-        if supersedePending {
-            cancelScheduledPackets(for: address)
-        }
-
-        // If channel is currently opening, coalesce and send the latest command once open completes
-        if openingRFCOMM.contains(address) && !isProtocolChannelOpen(for: address) {
-            queuedUntilOpen[address] = packets
-            return
-        }
-
-        // Fast path for single immediate packet (zero timer overhead!)
         if packets.count == 1 {
             transmitSinglePacket(packets[0], to: address)
             return
         }
 
         var cumulativeDelay: TimeInterval = 0
-        var items: [DispatchWorkItem] = []
+        var items = scheduledWorkItems[address] ?? []
 
         for packet in packets {
             let delay = cumulativeDelay
@@ -399,14 +522,14 @@ public final class BluetoothManager: NSObject {
 
         btBackgroundQueue.async { [weak self] in
             guard let self, let btDevice = self.findIOBluetoothDevice(address: address), btDevice.isConnected() else {
-                DispatchQueue.main.async { [weak self] in self?.openingRFCOMM.remove(address) }
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleRFCOMMUnavailable(for: address, reason: "Bluetooth device no longer connected")
+                }
                 return
             }
 
-            // Look up cached SDP channel ID first (instant, zero blocking!)
             var foundChannelID = self.findMatchingRFCOMMChannelID(device: btDevice, uuids: driver.rfcommServiceUUIDs)
 
-            // Only query SDP if the device has zero cached services
             if foundChannelID == nil && ((btDevice.services as? [IOBluetoothSDPServiceRecord])?.isEmpty ?? true) {
                 self.log(address: address, direction: .info, summary: "Querying SDP service records for \(driver.displayName)…")
                 _ = btDevice.performSDPQuery(nil)
@@ -420,8 +543,10 @@ public final class BluetoothManager: NSObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard let channelID = foundChannelID else {
-                    self.openingRFCOMM.remove(address)
-                    self.log(address: address, direction: .info, summary: "No matching RFCOMM control channel advertised; using BLE GATT / CoreAudio")
+                    self.handleRFCOMMUnavailable(
+                        for: address,
+                        reason: "No matching RFCOMM control channel advertised; keeping queued commands for BLE GATT"
+                    )
                     return
                 }
 
@@ -431,21 +556,38 @@ public final class BluetoothManager: NSObject {
                 let status = btDevice.openRFCOMMChannelAsync(&channel, withChannelID: channelID, delegate: self)
                 if status == kIOReturnSuccess, let ch = channel {
                     self.rfcommChannels[address] = ch
-                    // Safety timeout: if remote earbud doesn't answer openComplete in 5s (e.g. another phone holds RFCOMM), clear opening flag cleanly
+                    // Safety timeout: if remote earbud doesn't answer openComplete in 5s, release RFCOMM without wiping BLE pending queue!
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
                         guard let self else { return }
                         if self.openingRFCOMM.contains(address) && self.rfcommChannels[address]?.isOpen() != true {
-                            self.openingRFCOMM.remove(address)
-                            self.queuedUntilOpen.removeValue(forKey: address)
                             self.rfcommChannels.removeValue(forKey: address)?.close()
-                            self.log(address: address, direction: .info, summary: "RFCOMM #\(channelID) timed out (may be held by another paired device like a phone); using BLE / Audio mode")
+                            self.handleRFCOMMUnavailable(
+                                for: address,
+                                reason: "RFCOMM #\(channelID) timed out (may be held by another host); awaiting BLE GATT fallback"
+                            )
                         }
                     }
                 } else {
-                    self.openingRFCOMM.remove(address)
-                    self.log(address: address, direction: .error, summary: "RFCOMM open failed on #\(channelID) (status \(status))")
+                    self.handleRFCOMMUnavailable(
+                        for: address,
+                        reason: "RFCOMM open failed on #\(channelID) (status \(status)); awaiting BLE GATT fallback"
+                    )
                 }
             }
+        }
+    }
+
+    /// Cleanly transitions away from RFCOMM while preserving `commandQueue` if BLE GATT is active or scanning.
+    private func handleRFCOMMUnavailable(for address: String, reason: String) {
+        openingRFCOMM.remove(address)
+        log(address: address, direction: .info, summary: reason)
+
+        if bleWriteCharacteristics[address] != nil {
+            connectionStates[address] = .ready(.bleGATT, detail: "BLE GATT")
+            flushPendingCommands(for: address, afterHandshakeDelay: 0.0)
+        } else if !connectingBLE.contains(address) && centralManager?.isScanning != true {
+            connectionStates[address] = .failed(reason)
+            commandQueue.pruneExpired(for: address)
         }
     }
 
@@ -457,7 +599,6 @@ public final class BluetoothManager: NSObject {
                 return BluetoothRFCOMMChannelID(ch)
             }
         }
-        // Fallback by canonical SDP name for GAIA / vendor RFCOMM services
         if wanted.contains(VivoGAIAProtocolDriver.rfcommUUID) {
             if let gaiaSvc = services.first(where: { $0.name.uppercased().contains("GAIA") && $0.rfcommChannelID != nil }),
                let ch = gaiaSvc.rfcommChannelID {
@@ -491,7 +632,6 @@ public final class BluetoothManager: NSObject {
         }
     }
 
-    /// Parses Classic SDP records cleanly — handling BOTH single-UUID and array-of-UUID ServiceClassIDList attributes!
     private func extractSDPServices(from device: IOBluetoothDevice) -> [DiscoveredBluetoothService] {
         guard let records = device.services as? [IOBluetoothSDPServiceRecord] else { return [] }
         var discovered: [DiscoveredBluetoothService] = []
@@ -555,12 +695,10 @@ public final class BluetoothManager: NSObject {
             return uuids
         }
 
-        // Case 1: Single UUID stored directly (e.g., iQOO TWS 1e GAIA & RFCOMM COM on macOS!)
         if let directUUID = classListElement.getUUIDValue(), let formatted = formatSDPUUID(directUUID) {
             uuids.append(formatted)
         }
 
-        // Case 2: Sequence array of UUID data elements
         if let elements = classListElement.getArrayValue() as? [IOBluetoothSDPDataElement] {
             for elem in elements {
                 if let sdpUUID = elem.getUUIDValue(), let formatted = formatSDPUUID(sdpUUID) {
@@ -617,6 +755,54 @@ public final class BluetoothManager: NSObject {
         return audioKeywords.contains(where: { lower.contains($0) })
     }
 
+    /// Ranks paired Bluetooth audio devices for BLE peripheral association:
+    /// exact match (score 1000) > connected bonus (+100) > longest substring match, avoiding e.g. "iQOO TWS 1" vs "iQOO TWS 1e" collisions.
+    public static func bestMatchingPairedDevice(
+        peripheralName: String?,
+        advertisedServiceUUIDs: [String],
+        knownDevices: [RawPairedBluetoothDevice]
+    ) -> RawPairedBluetoothDevice? {
+        let cleaned = peripheralName?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lowerServices = Set(advertisedServiceUUIDs.map { $0.lowercased() })
+
+        if !cleaned.isEmpty {
+            var best: (device: RawPairedBluetoothDevice, score: Int)?
+            for candidate in knownDevices {
+                let known = candidate.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                var score = 0
+                if known == cleaned {
+                    score = 1000
+                } else if known.hasPrefix(cleaned) || cleaned.hasPrefix(known) {
+                    score = 500 + min(known.count, cleaned.count) * 5 - abs(known.count - cleaned.count)
+                } else if known.contains(cleaned) || cleaned.contains(known) {
+                    score = 200 + min(known.count, cleaned.count) * 5 - abs(known.count - cleaned.count)
+                } else {
+                    continue
+                }
+                if candidate.isConnected { score += 100 }
+                if best == nil || score > best!.score {
+                    best = (candidate, score)
+                }
+            }
+            if let best { return best.device }
+        }
+
+        // Strict fallback: only associate an unnamed BLE peripheral if it advertises a known vendor control UUID
+        // AND there is exactly one connected paired earphone.
+        let knownVendorUUIDs: Set<String> = [
+            "0000079a-d102-11e1-9b23-00025b00a5a5",
+            "00000837-d102-11e1-9b23-00025b00a5a5",
+            "00001100-d102-11e1-9b23-00025b00a5a5"
+        ]
+        if !lowerServices.isDisjoint(with: knownVendorUUIDs) {
+            let connectedPaired = knownDevices.filter(\.isConnected)
+            if connectedPaired.count == 1 {
+                return connectedPaired.first
+            }
+        }
+        return nil
+    }
+
     private func log(address: String, direction: ProtocolPacketLogEntry.Direction, summary: String, hex: String = "") {
         let entry = ProtocolPacketLogEntry(direction: direction, summary: summary, hexPayload: hex)
         DispatchQueue.main.async { [weak self] in
@@ -624,54 +810,66 @@ public final class BluetoothManager: NSObject {
         }
     }
 
+    private func performOnMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     // MARK: - IOBluetooth Notifications
 
     @objc private func handleClassicDeviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        if let addr = device.addressString {
-            let norm = SystemBatteryReader.normalizeMAC(addr)
-            lastAttachAttempt.removeValue(forKey: norm)
-            log(address: norm, direction: .info, summary: "Bluetooth Classic connected: \(device.nameOrAddress ?? addr)")
+        let addr = device.addressString
+        let displayName = device.nameOrAddress ?? addr ?? ""
+        performOnMain { [weak self] in
+            guard let self else { return }
+            if let addr {
+                let norm = SystemBatteryReader.normalizeMAC(addr)
+                self.lastAttachAttempt.removeValue(forKey: norm)
+                self.log(address: norm, direction: .info, summary: "Bluetooth Classic connected: \(displayName)")
+            }
+            self.refreshPairedDevices()
         }
-        refreshPairedDevices()
     }
 
     @objc private func handleClassicDeviceDisconnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        if let addr = device.addressString {
-            let norm = SystemBatteryReader.normalizeMAC(addr)
-            closeProtocolChannel(for: norm)
-            log(address: norm, direction: .info, summary: "Bluetooth Classic disconnected")
+        let addr = device.addressString
+        performOnMain { [weak self] in
+            guard let self else { return }
+            if let addr {
+                let norm = SystemBatteryReader.normalizeMAC(addr)
+                self.closeProtocolChannel(for: norm)
+                self.log(address: norm, direction: .info, summary: "Bluetooth Classic disconnected")
+            }
+            self.refreshPairedDevices()
         }
-        refreshPairedDevices()
     }
 
     private func queryConnectedBLEPeripherals() {
         guard let central = centralManager, central.state == .poweredOn else { return }
         let connected = central.retrieveConnectedPeripherals(withServices: bleKnownServiceCBUUIDs)
         for peripheral in connected {
-            handleMatchedBLEPeripheral(peripheral)
+            let serviceUUIDs = peripheral.services?.map { $0.uuid.uuidString } ?? []
+            handleMatchedBLEPeripheral(peripheral, advertisedName: nil, advertisedServiceUUIDs: serviceUUIDs)
         }
     }
 
-    private func handleMatchedBLEPeripheral(_ peripheral: CBPeripheral, advertisedName: String? = nil) {
-        let candidateName = (peripheral.name?.isEmpty == false ? peripheral.name : advertisedName)?
-            .lowercased()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let matched: RawPairedBluetoothDevice?
-        if let pName = candidateName, !pName.isEmpty {
-            matched = knownDevicesByAddress.values.first(where: {
-                let known = $0.name.lowercased()
-                return known == pName || known.contains(pName) || pName.contains(known)
-            })
-        } else {
-            // Fallback: if retrieveConnectedPeripherals found a vendor BLE peripheral with nil name, match a single connected paired earphone
-            let connectedPaired = knownDevicesByAddress.values.filter(\.isConnected)
-            matched = (connectedPaired.count == 1) ? connectedPaired.first : nil
+    private func handleMatchedBLEPeripheral(
+        _ peripheral: CBPeripheral,
+        advertisedName: String? = nil,
+        advertisedServiceUUIDs: [String] = []
+    ) {
+        let candidateName = (peripheral.name?.isEmpty == false ? peripheral.name : advertisedName)
+        guard let matched = Self.bestMatchingPairedDevice(
+            peripheralName: candidateName,
+            advertisedServiceUUIDs: advertisedServiceUUIDs,
+            knownDevices: Array(knownDevicesByAddress.values)
+        ) else {
+            return
         }
 
-        guard let matched else { return }
-
-        // Avoid re-connecting if already active
         if let existing = discoveredPeripherals[peripheral.identifier], existing.state == .connected || existing.state == .connecting {
             return
         }
@@ -683,7 +881,8 @@ public final class BluetoothManager: NSObject {
         if peripheral.state == .connected {
             peripheral.discoverServices(nil)
         } else if peripheral.state == .disconnected {
-            log(address: matched.address, direction: .info, summary: "Connecting BLE GATT peripheral '\(peripheral.name ?? "")'…")
+            connectingBLE.insert(matched.address)
+            log(address: matched.address, direction: .info, summary: "Connecting BLE GATT peripheral '\(candidateName ?? matched.name)'…")
             centralManager?.connect(peripheral, options: nil)
         }
     }
@@ -695,25 +894,28 @@ extension BluetoothManager: IOBluetoothRFCOMMChannelDelegate {
     public func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
         guard let addrRaw = rfcommChannel.getDevice()?.addressString else { return }
         let address = SystemBatteryReader.normalizeMAC(addrRaw)
-        openingRFCOMM.remove(address)
+        let channelID = rfcommChannel.getID()
+        performOnMain { [weak self] in
+            guard let self else { return }
+            self.openingRFCOMM.remove(address)
 
-        if error == kIOReturnSuccess {
-            let channelID = rfcommChannel.getID()
-            log(address: address, direction: .info, summary: "RFCOMM control channel #\(channelID) opened")
-            onProtocolChannelChanged?(address, true, "RFCOMM #\(channelID)")
-            if let driver = activeDrivers[address] {
-                sendPackets(driver.handshakePackets(), to: address, supersedePending: false)
-            }
-            if let pending = queuedUntilOpen.removeValue(forKey: address) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-                    self?.sendPackets(pending, to: address, supersedePending: false)
+            if error == kIOReturnSuccess {
+                self.receiveDecoders[address]?.reset()
+                self.connectionStates[address] = .ready(.classicRFCOMM, detail: "RFCOMM #\(channelID)")
+                self.log(address: address, direction: .info, summary: "RFCOMM control channel #\(channelID) opened")
+                self.onProtocolChannelChanged?(address, true, "RFCOMM #\(channelID)")
+
+                if let driver = self.activeDrivers[address] {
+                    if self.receiveDecoders[address] == nil, let dec = driver.makeStreamDecoder() {
+                        self.receiveDecoders[address] = dec
+                    }
+                    self.dispatchScheduledPackets(driver.handshakePackets(), to: address)
                 }
+                self.flushPendingCommands(for: address, afterHandshakeDelay: 0.65)
+            } else {
+                self.rfcommChannels.removeValue(forKey: address)
+                self.handleRFCOMMUnavailable(for: address, reason: "RFCOMM channel open failed (IOReturn \(error))")
             }
-        } else {
-            log(address: address, direction: .error, summary: "RFCOMM channel open failed (IOReturn \(error))")
-            rfcommChannels.removeValue(forKey: address)
-            queuedUntilOpen.removeValue(forKey: address)
-            onProtocolChannelChanged?(address, false, "Audio Only")
         }
     }
 
@@ -723,14 +925,27 @@ extension BluetoothManager: IOBluetoothRFCOMMChannelDelegate {
         let address = SystemBatteryReader.normalizeMAC(addrRaw)
         let incoming = Data(bytes: ptr, count: dataLength)
 
-        log(address: address, direction: .rx, summary: "[RFCOMM] Received \(dataLength) bytes", hex: incoming.hexString)
+        performOnMain { [weak self] in
+            guard let self else { return }
+            self.log(address: address, direction: .rx, summary: "[RFCOMM] Received \(dataLength) bytes", hex: incoming.hexString)
 
-        if let driver = activeDrivers[address] {
-            let events = driver.parseIncomingData(incoming)
-            if !events.isEmpty {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onProtocolEvents?(address, events)
-                }
+            guard let driver = self.activeDrivers[address] else { return }
+
+            // Reassemble fragmented RFCOMM byte streams via per-device streaming frame decoder
+            let framesToParse: [Data]
+            if let decoder = self.receiveDecoders[address] {
+                framesToParse = decoder.append(incoming)
+            } else {
+                framesToParse = [incoming]
+            }
+
+            var allEvents: [EarphoneProtocolEvent] = []
+            for frame in framesToParse {
+                allEvents.append(contentsOf: driver.parseIncomingData(frame))
+            }
+
+            if !allEvents.isEmpty {
+                self.onProtocolEvents?(address, allEvents)
             }
         }
     }
@@ -738,11 +953,20 @@ extension BluetoothManager: IOBluetoothRFCOMMChannelDelegate {
     public func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         guard let addrRaw = rfcommChannel.getDevice()?.addressString else { return }
         let address = SystemBatteryReader.normalizeMAC(addrRaw)
-        openingRFCOMM.remove(address)
-        rfcommChannels.removeValue(forKey: address)
-        log(address: address, direction: .info, summary: "RFCOMM control channel closed")
-        DispatchQueue.main.async { [weak self] in
-            self?.onProtocolChannelChanged?(address, false, "Audio Only")
+        performOnMain { [weak self] in
+            guard let self else { return }
+            self.openingRFCOMM.remove(address)
+            self.rfcommChannels.removeValue(forKey: address)
+            self.receiveDecoders[address]?.reset()
+
+            self.log(address: address, direction: .info, summary: "RFCOMM control channel closed")
+            if self.bleWriteCharacteristics[address] == nil {
+                self.connectionStates[address] = .disconnected
+                self.onProtocolChannelChanged?(address, false, "Audio Only")
+            } else {
+                self.connectionStates[address] = .ready(.bleGATT, detail: "BLE GATT")
+                self.onProtocolChannelChanged?(address, true, "BLE GATT")
+            }
         }
     }
 }
@@ -775,7 +999,8 @@ extension BluetoothManager: CBCentralManagerDelegate, CBPeripheralDelegate {
         rssi RSSI: NSNumber
     ) {
         let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        handleMatchedBLEPeripheral(peripheral, advertisedName: localName)
+        let advServiceUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map { $0.uuidString } ?? []
+        handleMatchedBLEPeripheral(peripheral, advertisedName: localName, advertisedServiceUUIDs: advServiceUUIDs)
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -783,6 +1008,31 @@ extension BluetoothManager: CBCentralManagerDelegate, CBPeripheralDelegate {
         log(address: address, direction: .info, summary: "BLE GATT connected to '\(peripheral.name ?? address)' — discovering services")
         peripheral.delegate = self
         peripheral.discoverServices(nil)
+    }
+
+    public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard let address = peripheralToAddress[peripheral.identifier] else { return }
+        connectingBLE.remove(address)
+        discoveredPeripherals.removeValue(forKey: peripheral.identifier)
+        peripheralToAddress.removeValue(forKey: peripheral.identifier)
+        log(address: address, direction: .error, summary: "BLE GATT connect failed: \(error?.localizedDescription ?? "unknown")")
+        if rfcommChannels[address]?.isOpen() != true && !openingRFCOMM.contains(address) {
+            connectionStates[address] = .failed("BLE connect failed")
+        }
+    }
+
+    public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard let address = peripheralToAddress[peripheral.identifier] else { return }
+        connectingBLE.remove(address)
+        if bleWriteCharacteristics[address]?.peripheral.identifier == peripheral.identifier {
+            bleWriteCharacteristics.removeValue(forKey: address)
+        }
+        discoveredPeripherals.removeValue(forKey: peripheral.identifier)
+        peripheralToAddress.removeValue(forKey: peripheral.identifier)
+        if rfcommChannels[address]?.isOpen() != true {
+            connectionStates[address] = .disconnected
+            onProtocolChannelChanged?(address, false, "Audio Only")
+        }
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -794,9 +1044,7 @@ extension BluetoothManager: CBCentralManagerDelegate, CBPeripheralDelegate {
             let uuidLower = service.uuid.uuidString.lowercased()
             let fullUUID = uuidLower.count == 4 ? "0000\(uuidLower)-0000-1000-8000-00805f9b34fb" : uuidLower
             let friendly = EarphoneDriverRegistry.knownVendorServiceNames[fullUUID] ?? "BLE Service (\(service.uuid.uuidString))"
-            let isVendor = fullUUID == OPOProtocolDriver.opoServiceUUID
-                || fullUUID == VivoGAIAProtocolDriver.rfcommUUID
-                || fullUUID == VivoGAIAProtocolDriver.bleGAIAUUID
+            let isVendor = vendorBLEUUIDStrings.contains(fullUUID)
 
             bleList.append(DiscoveredBluetoothService(
                 uuid: fullUUID,
@@ -846,13 +1094,27 @@ extension BluetoothManager: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
 
         if let writeChar = selectedWriteChar {
+            connectingBLE.remove(address)
             bleWriteCharacteristics[address] = (peripheral, writeChar)
+
+            if rfcommChannels[address]?.isOpen() == true {
+                // Keep Classic RFCOMM as primary transport; retain BLE GATT as hot standby fallback
+                log(address: address, direction: .info, summary: "BLE GATT standby ready (\(service.uuid.uuidString) / \(writeChar.uuid.uuidString))")
+                return
+            }
+
+            connectionStates[address] = .ready(.bleGATT, detail: "BLE GATT")
             log(address: address, direction: .info, summary: "BLE GATT control channel ready (\(service.uuid.uuidString) / \(writeChar.uuid.uuidString))")
             onProtocolChannelChanged?(address, true, "BLE GATT")
 
+            var flushDelay: TimeInterval = 0.0
             if let driver = activeDrivers[address] {
-                sendPackets(driver.handshakePackets(), to: address, supersedePending: false)
+                let handshake = driver.handshakePackets()
+                dispatchScheduledPackets(handshake, to: address)
+                flushDelay = handshake.reduce(0.15) { $0 + $1.delayAfterSeconds }
             }
+            // Flush any queued user commands that survived RFCOMM timeout/unavailability!
+            flushPendingCommands(for: address, afterHandshakeDelay: flushDelay)
         }
     }
 

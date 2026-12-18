@@ -94,7 +94,7 @@ struct CapabilitiesMatrixCard: View {
     var body: some View {
         AppleSectionCard(
             title: "Supported Features",
-            subtitle: "\(supportedCount) of \(allItems.count) earphone capabilities detected",
+            subtitle: "\(supportedCount) of \(allItems.count) capabilities • \(profile.capabilityConfidence.rawValue)",
             systemImage: "checkmark.seal.fill",
             iconColor: Color(red: 0.18, green: 0.78, blue: 0.44),
             headerTrailing: {
@@ -107,6 +107,21 @@ struct CapabilitiesMatrixCard: View {
                 .frame(width: 215)
             }
         ) {
+            if profile.capabilityConfidence == .inferred || profile.capabilityConfidence == .unknown {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                    Text(profile.capabilityConfidence.explanation)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
             // Quick visual summary pills for headline specs
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -334,9 +349,9 @@ struct FindMyEarphoneBar: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Find My Earphones")
+                    Text("Play Locator Tone (Mac Audio)")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("Plays a gentle rising chime to locate a misplaced earbud.")
+                    Text("Plays a stereo Left/Right chime through your Mac's active audio output while earphones are connected.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -358,7 +373,7 @@ struct FindMyEarphoneBar: View {
                             Image(systemName: isPlaying ? "speaker.wave.3.fill" : icon(for: channel))
                                 .font(.system(size: 12, weight: .semibold))
                                 .symbolEffect(.variableColor.iterative, isActive: isPlaying)
-                            Text(isPlaying ? "Playing \(channel.rawValue)" : "Ping \(channel.rawValue)")
+                            Text(isPlaying ? "Playing \(channel.rawValue)" : "Tone \(channel.rawValue)")
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .frame(maxWidth: .infinity)
@@ -373,11 +388,11 @@ struct FindMyEarphoneBar: View {
                 }
             }
 
-            if !isConnected {
-                Text("Tip: Make sure your earphones are selected as your Mac's audio output to hear the directional chime through them.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-            }
+            Text(isConnected
+                 ? "Note: Routes locally over macOS stereo output (does not trigger an offline Find My network ping)."
+                 : "Connect your earphones and set them as your Mac's audio output to hear the directional tone.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
         }
     }
 

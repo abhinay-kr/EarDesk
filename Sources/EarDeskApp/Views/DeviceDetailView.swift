@@ -68,6 +68,19 @@ struct DeviceDetailView: View {
                     Text(device.profile.brand.rawValue)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
+
+                    if device.profile.capabilityConfidence == .inferred || device.profile.capabilityConfidence == .unknown {
+                        Button(device.profile.capabilityConfidence.shortLabel) {
+                            onEditCustomProfile()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                        .help(device.profile.capabilityConfidence.explanation)
+                    }
                 }
 
                 HStack(spacing: 8) {

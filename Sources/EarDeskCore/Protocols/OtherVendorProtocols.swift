@@ -91,9 +91,19 @@ public struct GalaxyBudsProtocolDriver: EarphoneProtocolDriver {
 
     public func encodeInEarDetection(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
 
+    public func makeStreamDecoder() -> (any ProtocolFrameDecoder)? {
+        GalaxyBudsFrameDecoder()
+    }
+
     public func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent] {
         let bytes = Array(data)
         guard bytes.count >= 7, bytes.first == 0xFD, bytes.last == 0xDD else { return [] }
+        let declaredBodyPlusCRC = Int(bytes[1]) | (Int(bytes[2]) << 8)
+        guard 3 + declaredBodyPlusCRC + 1 == bytes.count else { return [] }
+        let body = Array(bytes[3..<(bytes.count - 3)])
+        let receivedCRC = (UInt16(bytes[bytes.count - 3]) << 8) | UInt16(bytes[bytes.count - 2])
+        guard receivedCRC == Self.crc16CCITT(body) else { return [] }
+
         let msgID = bytes[3]
         let payload = Array(bytes[4..<(bytes.count - 3)])
 
@@ -177,9 +187,18 @@ public struct SoundcoreProtocolDriver: EarphoneProtocolDriver {
     public func encodeLowLatency(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
     public func encodeInEarDetection(_ enabled: Bool) -> [OutgoingProtocolPacket] { [] }
 
+    public func makeStreamDecoder() -> (any ProtocolFrameDecoder)? {
+        SoundcoreFrameDecoder()
+    }
+
     public func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent] {
         let bytes = Array(data)
         guard bytes.count >= 10, bytes[0] == 0x09, bytes[1] == 0xFF else { return [] }
+        let declaredLen = Int(bytes[7]) | (Int(bytes[8]) << 8)
+        guard declaredLen == bytes.count else { return [] }
+        let expectedSum = bytes.dropLast().reduce(UInt8(0)) { $0 &+ $1 }
+        guard expectedSum == bytes.last else { return [] }
+
         let group = bytes[5]
         let cmd = bytes[6]
         if group == 0x06, bytes.count >= 11 {

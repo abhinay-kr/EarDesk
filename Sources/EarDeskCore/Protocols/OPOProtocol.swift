@@ -149,13 +149,19 @@ public struct OPOProtocolDriver: EarphoneProtocolDriver {
         ]
     }
 
+    public func makeStreamDecoder() -> (any ProtocolFrameDecoder)? {
+        OPOFrameDecoder()
+    }
+
     public func parseIncomingData(_ data: Data) -> [EarphoneProtocolEvent] {
         let bytes = Array(data)
-        guard bytes.count >= 8, bytes[0] == 0xAA else { return [] }
+        guard bytes.count >= 8, bytes[0] == 0xAA, bytes[2] == 0x00, bytes[3] == 0x00 else { return [] }
+        let declaredTotal = 4 + Int(bytes[1])
+        guard declaredTotal <= bytes.count, declaredTotal >= 8 else { return [] }
 
         let category = bytes[4] & 0x7F
         let subcommand = bytes[5]
-        let payload = Array(bytes.dropFirst(8))
+        let payload = Array(bytes[8..<declaredTotal])
 
         switch category {
         case 0x01:
